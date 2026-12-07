@@ -47,6 +47,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -208,8 +210,8 @@ fun PrimaryButton(text: String, icon: ImageVector?, modifier: Modifier = Modifie
         modifier = modifier.focusRing(zoom = 1.04f).height(46.dp),
         shape = RoundedCornerShape(6.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = Color.White,
-            contentColor = Color.Black,
+            containerColor = HK.Accent,
+            contentColor = HK.OnAccent,
             disabledContainerColor = HK.Surface2,
             disabledContentColor = HK.Muted,
         ),
@@ -361,6 +363,7 @@ private fun scoreStyle(s: app.heimkino.data.ScoreSource): Triple<String, Color, 
     app.heimkino.data.ScoreSource.RottenTomatoes -> Triple("RT", Color(0xFFFA320A), Color.White)
     app.heimkino.data.ScoreSource.Tmdb -> Triple("TMDB", Color(0xFF01B4E4), Color.Black)
     app.heimkino.data.ScoreSource.Metacritic -> Triple("MC", Color(0xFF66CC33), Color.Black)
+    app.heimkino.data.ScoreSource.TvMaze -> Triple("TVmaze", Color(0xFF3C948B), Color.White)
     app.heimkino.data.ScoreSource.Rating -> Triple("★", HK.Accent, Color.Black)
 }
 
@@ -403,9 +406,9 @@ fun InfoTable(rows: List<Pair<String, String>>, modifier: Modifier = Modifier) {
 
 /** Horizontal cast list with round photos; focusable so a TV remote can scroll down to it. */
 @Composable
-fun CastRow(cast: List<app.heimkino.data.CastMember>) {
+fun CastRow(cast: List<app.heimkino.data.CastMember>, horizontalPadding: Dp = 16.dp) {
     if (cast.isEmpty()) return
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyRow(contentPadding = PaddingValues(horizontal = horizontalPadding), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         items(cast.size) { i ->
             val c = cast[i]
             Column(
@@ -423,7 +426,99 @@ fun CastRow(cast: List<app.heimkino.data.CastMember>) {
                 if (c.role.isNotBlank()) {
                     Text(c.role, style = MaterialTheme.typography.labelSmall, color = HK.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 }
+                if (c.guest) {
+                    Text(
+                        "Gast",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = HK.Accent,
+                        modifier = Modifier.padding(top = 2.dp).border(1.dp, HK.Accent.copy(alpha = 0.6f), RoundedCornerShape(3.dp)).padding(horizontal = 4.dp),
+                    )
+                }
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- brand, avatars
+
+/** "CINX": CIN in licht, the X as the gradient brand mark with the small play triangle cut into it. */
+@Composable
+fun Wordmark(modifier: Modifier = Modifier, height: Dp = 24.dp) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "CIN",
+            color = HK.Text,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Black,
+            fontSize = androidx.compose.ui.unit.TextUnit(height.value * 1.18f, androidx.compose.ui.unit.TextUnitType.Sp),
+            letterSpacing = androidx.compose.ui.unit.TextUnit(0.04f, androidx.compose.ui.unit.TextUnitType.Em),
+            style = androidx.compose.ui.text.TextStyle(
+                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+            ),
+        )
+        Spacer(Modifier.width(height * 0.1f))
+        BrandMark(Modifier.size(height * 0.86f))
+    }
+}
+
+/** The X of two round-capped gradient strokes with a dark play triangle in the middle (brand/cinx-mark.svg). */
+@Composable
+fun BrandMark(modifier: Modifier = Modifier, cut: Color = HK.Bg) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val h = size.minDimension
+        // Mark coordinates (512 box): strokes 140..372, width 92, so the visible extent is 94..418.
+        fun u(v: Float) = (v - 94f) / 324f * h
+        val stroke = 92f / 324f * h
+        val brush = Brush.linearGradient(listOf(HK.Glut, HK.Bernstein), androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(h, h))
+        drawLine(brush, androidx.compose.ui.geometry.Offset(u(140f), u(140f)), androidx.compose.ui.geometry.Offset(u(372f), u(372f)), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(brush, androidx.compose.ui.geometry.Offset(u(372f), u(140f)), androidx.compose.ui.geometry.Offset(u(140f), u(372f)), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+        val tri = androidx.compose.ui.graphics.Path().apply {
+            moveTo(u(226f), u(206f)); lineTo(u(314f), u(256f)); lineTo(u(226f), u(306f)); close()
+        }
+        drawPath(tri, cut)
+        drawPath(tri, cut, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 14f / 324f * h, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+    }
+}
+
+fun parseColor(hex: String?, fallback: Color = HK.Accent): Color = runCatching {
+    val h = hex!!.trim().removePrefix("#")
+    val v = h.toLong(16)
+    when (h.length) {
+        6 -> Color(0xFF000000 or v)
+        8 -> Color(((v and 0xFF) shl 24) or (v ushr 8))
+        else -> fallback
+    }
+}.getOrDefault(fallback)
+
+fun initials(name: String): String =
+    name.trim().split(' ').filter { it.isNotEmpty() }.take(2).joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
+
+/** Round colored avatar with initials (profiles). */
+@Composable
+fun Avatar(name: String, color: String?, size: Dp, modifier: Modifier = Modifier) {
+    val c = parseColor(color)
+    Box(
+        modifier.size(size).clip(CircleShape).background(Brush.linearGradient(listOf(c, c.copy(alpha = 0.72f).compositeOver(Color.Black)))),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            initials(name),
+            color = Color.White,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+            fontSize = androidx.compose.ui.unit.TextUnit(size.value * 0.36f, androidx.compose.ui.unit.TextUnitType.Sp),
+        )
+    }
+}
+
+
+@Composable
+fun rememberIsTv(): Boolean {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    return remember { ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) }
+}
+
+/** Landscape / TV layout (wider than high). */
+@Composable
+fun rememberWide(): Boolean {
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    return cfg.screenWidthDp > cfg.screenHeightDp && cfg.screenWidthDp >= 600
 }

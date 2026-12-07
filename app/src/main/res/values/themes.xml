@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="hk_bg">#FF0B0B0E</color>
-    <color name="hk_accent">#FFF2A93B</color>
+    <color name="hk_bg">#FF0B0B10</color>
+    <color name="hk_accent">#FFFF6A2B</color>
 
     <style name="Theme.Heimkino" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/hk_bg</item>

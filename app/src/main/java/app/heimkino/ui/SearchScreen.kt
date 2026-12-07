@@ -71,7 +71,7 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(Modifier.padding(end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück") }
-            SearchField(query, { query = it }, "In deiner Bibliothek suchen", Modifier.weight(1f))
+            SearchField(query, { query = it }, "In deiner Bibliothek suchen", Modifier.weight(1f).tvInitialFocus())
         }
         when {
             error != null -> Text(error!!, color = HK.Danger, modifier = Modifier.padding(16.dp))

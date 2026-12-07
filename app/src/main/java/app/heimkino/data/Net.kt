@@ -49,25 +49,62 @@ object Net {
             headers.forEach { (k, v) -> builder.header(k, v) }
             if (body != null) builder.post(body.toRequestBody(jsonType))
             if (method != null) builder.method(method, null)
-            client.newCall(builder.build()).execute().use { res ->
-                val text = res.body.string()
+            val response = try {
+                client.newCall(builder.build()).execute()
+            } catch (e: IOException) {
+                throw friendlyIo(e, url)
+            }
+            response.use { res ->
+                val text = try { res.body.string() } catch (e: IOException) { throw friendlyIo(e, url) }
                 if (!res.isSuccessful) {
-                    val hint = when (res.code) {
-                        401, 403 -> "Zugriff verweigert (Token prüfen)"
-                        404 -> "Nicht gefunden (Adresse prüfen)"
-                        503 -> "Dienst auf dem Server nicht eingerichtet"
-                        else -> errorText(text)
+                    if (res.code == 428) profileRequired?.invoke()
+                    val server = errorText(text)
+                    val hint = when {
+                        res.code == 428 -> "Bitte wähle zuerst ein Profil."
+                        res.code == 401 && server != null && !server.contains("Token") && !server.contains("angemeldet") -> server
+                        res.code == 401 -> "Zugriff verweigert. Das Gerät ist nicht (mehr) gekoppelt: koppel es in den Einstellungen neu."
+                        server != null -> server
+                        res.code == 403 -> "Zugriff verweigert"
+                        res.code == 404 -> "Nicht gefunden (Adresse prüfen)"
+                        res.code == 503 -> "Dienst auf dem Server nicht eingerichtet"
+                        else -> "HTTP ${res.code}: ${text.take(160)}"
                     }
-                    throw HttpException(res.code, "HTTP ${res.code}: $hint")
+                    throw HttpException(res.code, hint)
                 }
                 text
             }
         }
+
+    /** Set by the app: called when the server answers 428 ("Bitte Profil wählen"). */
+    @Volatile var profileRequired: (() -> Unit)? = null
 }
 
-/** The Heimkino server answers errors as {"error": "..."}; show just that text. */
-private fun errorText(body: String): String =
-    Regex(""""error"\s*:\s*"([^"]*)"""").find(body)?.groupValues?.get(1) ?: body.take(160)
+/** The CINX server answers errors as {"error": "..."}; show just that text. */
+private fun errorText(body: String): String? =
+    Regex(""""error"\s*:\s*"([^"]*)"""").find(body)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+
+/** "Server nicht erreichbar …" for the usual network failures instead of raw exception text. */
+fun friendlyIo(e: Throwable, url: String): IOException {
+    var c: Throwable? = e
+    while (c != null) {
+        if (c is java.net.ConnectException || c is java.net.SocketTimeoutException || c is java.net.UnknownHostException ||
+            c is java.net.NoRouteToHostException || c is java.net.PortUnreachableException
+        ) return IOException(unreachableText(url), e)
+        c = c.cause
+    }
+    return e as? IOException ?: IOException(e.message ?: "Netzwerkfehler", e)
+}
+
+fun unreachableText(url: String): String {
+    val origin = url.substringBefore("://", "") .let { scheme ->
+        val rest = url.substringAfter("://").substringBefore('/')
+        if (scheme.isBlank()) rest else "$scheme://$rest"
+    }
+    return "Server nicht erreichbar. Ist das Gerät im selben WLAN wie der Server? (Adresse: $origin)"
+}
+
+/** True for the message produced by [unreachableText]. */
+fun isUnreachable(message: String?) = message?.startsWith("Server nicht erreichbar") == true
 
 fun String.base(): String = trim().trimEnd('/')
 fun String.enc(): String = URLEncoder.encode(this, "UTF-8")
