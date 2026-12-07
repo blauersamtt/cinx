@@ -2,6 +2,7 @@ package app.heimkino.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -351,4 +352,78 @@ fun Modifier.tvInitialFocus(): Modifier = composed {
         done = true
     }
     focusRequester(requester).onFocusChanged { if (it.isFocused) focused = true }
+}
+
+// ---------------------------------------------------------------- ratings, file details, cast
+
+private fun scoreStyle(s: app.heimkino.data.ScoreSource): Triple<String, Color, Color> = when (s) {
+    app.heimkino.data.ScoreSource.Imdb -> Triple("IMDb", Color(0xFFF5C518), Color.Black)
+    app.heimkino.data.ScoreSource.RottenTomatoes -> Triple("RT", Color(0xFFFA320A), Color.White)
+    app.heimkino.data.ScoreSource.Tmdb -> Triple("TMDB", Color(0xFF01B4E4), Color.Black)
+    app.heimkino.data.ScoreSource.Metacritic -> Triple("MC", Color(0xFF66CC33), Color.Black)
+    app.heimkino.data.ScoreSource.Rating -> Triple("★", HK.Accent, Color.Black)
+}
+
+/** Rating badges like Plex: [IMDb] 8,3  [RT] 84%  [TMDB] 79% */
+@Composable
+fun ScoreRow(scores: List<app.heimkino.data.Score>, modifier: Modifier = Modifier) {
+    if (scores.isEmpty()) return
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        scores.forEach { s ->
+            val (label, bg, fg) = scoreStyle(s.source)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Black,
+                    color = fg,
+                    modifier = Modifier.background(bg, RoundedCornerShape(3.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(s.text, style = MaterialTheme.typography.bodyMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** Two-column facts: "Video   1080p · HEVC". */
+@Composable
+fun InfoTable(rows: List<Pair<String, String>>, modifier: Modifier = Modifier) {
+    val shown = rows.filter { it.second.isNotBlank() }
+    if (shown.isEmpty()) return
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        shown.forEach { (k, v) ->
+            Row {
+                Text(k, style = MaterialTheme.typography.bodySmall, color = HK.Muted, modifier = Modifier.width(96.dp))
+                Text(v, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+/** Horizontal cast list with round photos; focusable so a TV remote can scroll down to it. */
+@Composable
+fun CastRow(cast: List<app.heimkino.data.CastMember>) {
+    if (cast.isEmpty()) return
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        items(cast.size) { i ->
+            val c = cast[i]
+            Column(
+                Modifier.width(92.dp).focusRing(RoundedCornerShape(8.dp), zoom = 1.05f).focusable().padding(4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(Modifier.size(76.dp).clip(CircleShape).background(HK.Surface2), contentAlignment = Alignment.Center) {
+                    Text(c.name.split(' ').mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""), color = HK.Muted)
+                    if (c.photo != null) {
+                        coil3.compose.AsyncImage(c.photo, c.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(c.name, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                if (c.role.isNotBlank()) {
+                    Text(c.role, style = MaterialTheme.typography.labelSmall, color = HK.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
 }

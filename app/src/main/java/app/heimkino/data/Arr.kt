@@ -106,7 +106,7 @@ class Arr(private val cfg: ServerConfig) {
             ?.firstOrNull { it["coverType"]?.jsonPrimitive?.contentOrNull == "poster" }
             ?.get("remoteUrl")?.jsonPrimitive?.contentOrNull
         val poster = when {
-            id > 0 -> "${cfg.base}/${app(k)}/MediaCover/$id/poster-500.jpg"
+            id > 0 -> "${cfg.base}/${app(k)}/api/v3/mediacover/$id/poster-500.jpg"
             remote != null -> "${cfg.base}/image?u=${remote.enc()}"
             else -> null
         }

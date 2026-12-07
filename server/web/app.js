@@ -83,6 +83,33 @@ const GENRES = {
 };
 const age = (c) => (c && /^\d+$/.test(c) ? `${c}+` : c || '');
 const rating = (r) => r?.imdb?.value || r?.tmdb?.value || r?.value || 0;
+// Bewertungen wie bei Plex/Netflix: IMDb, Rotten Tomatoes, TMDB, Metacritic (Sonarr liefert nur einen Wert).
+function scores(r) {
+  if (!r) return [];
+  const out = [];
+  if (r.imdb?.value) out.push({ src: 'imdb', label: 'IMDb', text: r.imdb.value.toFixed(1) });
+  if (r.rottenTomatoes?.value) out.push({ src: 'rt', label: 'RT', text: `${Math.round(r.rottenTomatoes.value)} %` });
+  if (r.tmdb?.value) out.push({ src: 'tmdb', label: 'TMDB', text: `${Math.round(r.tmdb.value * 10)} %` });
+  if (r.metacritic?.value) out.push({ src: 'mc', label: 'MC', text: String(Math.round(r.metacritic.value)) });
+  if (!out.length && r.value) out.push({ src: 'star', label: '★', text: r.value.toFixed(1) });
+  return out;
+}
+const LANG_DE = { English: 'Englisch', German: 'Deutsch', French: 'Französisch', Spanish: 'Spanisch', Italian: 'Italienisch', Japanese: 'Japanisch', Korean: 'Koreanisch', Russian: 'Russisch', Portuguese: 'Portugiesisch', Dutch: 'Niederländisch', Swedish: 'Schwedisch', Danish: 'Dänisch', Norwegian: 'Norwegisch', Finnish: 'Finnisch', Polish: 'Polnisch', Turkish: 'Türkisch', Chinese: 'Chinesisch', Hindi: 'Hindi', Czech: 'Tschechisch', Hungarian: 'Ungarisch', Greek: 'Griechisch', Arabic: 'Arabisch', Hebrew: 'Hebräisch', Thai: 'Thailändisch' };
+const langs = (v) => [...new Set(String(v || '').split(/[/,]/).map((x) => x.trim()).filter(Boolean).map((x) => LANG_DE[x] || x))].join(', ');
+function tech(f) {
+  const mi = f?.mediaInfo;
+  if (!mi) return null;
+  const w = Number(String(mi.resolution || '').split('x')[0]) || 0;
+  const res = w >= 3200 ? '4K' : w >= 1800 ? '1080p' : w >= 1200 ? '720p' : w ? 'SD' : '';
+  const vc = { x265: 'HEVC', h265: 'HEVC', hevc: 'HEVC', x264: 'H.264', h264: 'H.264', av1: 'AV1' }[String(mi.videoCodec || '').toLowerCase()] || mi.videoCodec || '';
+  const ch = mi.audioChannels ? ({ 1: 'Mono', 2: 'Stereo', 5.1: '5.1', 6.1: '6.1', 7.1: '7.1' }[mi.audioChannels] || String(mi.audioChannels)) : '';
+  return {
+    video: [res, vc, mi.videoDynamicRangeType].filter(Boolean).join(' · '),
+    audio: [langs(mi.audioLanguages), [mi.audioCodec, ch].filter(Boolean).join(' ')].filter(Boolean).join(' · '),
+    subs: langs(mi.subtitles),
+    size: f.size ? `${(f.size / 1e9).toFixed(1)} GB` : '',
+  };
+}
 const hasImg = (o, type) => (o.images || []).some((i) => i.coverType === type);
 
 function movieItem(m) {
@@ -93,6 +120,7 @@ function movieItem(m) {
     backdrop: hasImg(m, 'fanart') ? `/radarr/MediaCover/${m.id}/fanart.jpg` : null,
     logo: hasImg(m, 'clearlogo') ? `/radarr/MediaCover/${m.id}/clearlogo.png` : null,
     added: m.movieFile?.dateAdded || m.added || '', playable: !!m.hasFile,
+    scores: scores(m.ratings), tech: tech(m.movieFile),
   };
 }
 function seriesItem(s) {
@@ -103,6 +131,7 @@ function seriesItem(s) {
     backdrop: hasImg(s, 'fanart') ? `/sonarr/MediaCover/${s.id}/fanart.jpg` : null,
     logo: hasImg(s, 'clearlogo') ? `/sonarr/MediaCover/${s.id}/clearlogo.png` : null,
     added: s.previousAiring || s.added || '', playable: (s.statistics?.episodeFileCount || 0) > 0,
+    scores: scores(s.ratings),
     seasons: (s.seasons || []).filter((x) => (x.statistics?.episodeFileCount || 0) > 0).map((x) => x.seasonNumber)
       .sort((a, b) => (a || 1e9) - (b || 1e9)),
   };
@@ -189,12 +218,17 @@ const fmtTime = (s) => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`;
 };
 
-function meta(item) {
+function scoreRow(item) {
+  if (!item.scores?.length) return null;
+  return el('div', { class: 'scores' }, item.scores.map((x) => el('span', { class: `score ${x.src}` }, el('b', {}, x.label), x.text)));
+}
+
+function meta(item, detail = false) {
   return el('div', { class: 'meta' },
     item.year ? el('span', {}, String(item.year)) : null,
     item.cert ? el('span', { class: 'age' }, item.cert) : null,
     item.runtime ? el('span', {}, fmtMin(item.runtime)) : null,
-    item.rating ? el('span', {}, `★ ${item.rating.toFixed(1)}`) : null,
+    item.rating && !detail ? el('span', {}, `★ ${item.rating.toFixed(1)}`) : null,
     item.genres?.length ? el('span', {}, item.genres.slice(0, 3).join(' · ')) : null);
 }
 
@@ -321,7 +355,7 @@ async function openDetail(item, autoplay = false) {
   const sheet = el('div', { class: 'sheet' },
     el('button', { class: 'close', onclick: closeModal, 'aria-label': 'Schließen' }, '✕'),
     el('div', { class: 'cover', style: bg(item.backdrop || item.poster) },
-      el('div', { class: 'info' }, el('h1', { style: { fontSize: '34px', marginBottom: '8px' } }, item.title), meta(item), actions)),
+      el('div', { class: 'info' }, el('h1', { style: { fontSize: '34px', marginBottom: '8px' } }, item.title), meta(item, true), scoreRow(item), actions)),
     body);
   m.append(sheet);
   show('modal');
@@ -333,6 +367,7 @@ async function openDetail(item, autoplay = false) {
     if (resume) actions.append(el('button', { class: 'btn', onclick: () => play(item, 0) }, '↺ Von vorne'));
     actions.append(el('button', { class: 'btn', onclick: () => { progress.toggleWatched(item); openDetail(item); } }, p?.watched ? '✓ Gesehen' : 'Als gesehen markieren'));
     actions.querySelector('button').focus();
+    movieExtras(item, body);
     return;
   }
 
@@ -367,6 +402,31 @@ async function openDetail(item, autoplay = false) {
   draw();
   body.append(el('div', { style: { display: 'flex', alignItems: 'center', gap: '12px', margin: '18px 0 6px' } },
     el('h3', { style: { flex: '1' } }, 'Folgen'), sel, el('span', { class: 'muted' }, `${playable.length} verfügbar`)), list);
+}
+
+// Regie, Drehbuch, Technik und Besetzung (Radarr liefert die Daten von TMDB mit).
+async function movieExtras(item, body) {
+  const info = el('div', { class: 'facts' });
+  const cast = el('div');
+  body.append(info, cast);
+  const row = (k, v) => (v ? info.append(el('div', {}, el('span', { class: 'muted' }, k), el('span', {}, v))) : null);
+  let credits = [];
+  try { credits = await api(`/radarr/api/v3/credit?movieId=${item.id}`); } catch { /* keine Besetzung */ }
+  const crew = (jobs) => [...new Set(credits.filter((c) => c.type === 'crew' && jobs.includes(c.job)).map((c) => c.personName))].slice(0, 4).join(', ');
+  row('Regie', crew(['Director']));
+  row('Drehbuch', crew(['Screenplay', 'Writer', 'Story', 'Novel']));
+  const t = item.tech;
+  if (t) { row('Video', t.video); row('Ton', t.audio); row('Untertitel', t.subs); row('Datei', t.size); }
+  const actors = credits.filter((c) => c.type === 'cast').sort((a, b) => (a.order ?? 99) - (b.order ?? 99)).slice(0, 20);
+  if (!actors.length) return;
+  cast.append(el('h3', { style: { margin: '18px 0 10px' } }, 'Besetzung'),
+    el('div', { class: 'cast' }, actors.map((a) => {
+      const img = (a.images || []).find((i) => i.coverType === 'headshot');
+      const url = img?.remoteUrl || img?.url;
+      return el('div', { class: 'person' },
+        el('div', { class: 'photo', style: url ? bg(`/image?u=${encodeURIComponent(url)}`) : {} }, url ? null : (a.personName || '?')[0]),
+        el('b', {}, a.personName), el('span', { class: 'muted' }, a.character || ''));
+    })));
 }
 
 function pickNext(eps) {
@@ -441,17 +501,20 @@ async function play(item, startAt = null) {
   };
 
   let info;
-  try { info = await api(`/probe/${kindPath}/${item.id}`); } catch (err) { return playerError(err.message); }
+  try { info = await api(`/probe/${kindPath}/${item.id}?lang=${encodeURIComponent((navigator.language || 'de').slice(0, 2))}`); } catch (err) { return playerError(err.message); }
   P.duration = info.duration;
+  P.audio = info.preferredAudio || 0;
   if (info.audio.length > 1) {
-    info.audio.forEach((a, i) => audioSel.append(el('option', { value: i }, [a.language, a.title || a.codec, a.channels > 2 ? `${a.channels}.0`.replace('6.0', '5.1').replace('8.0', '7.1') : ''].filter(Boolean).join(' · '))));
+    info.audio.forEach((a, i) => audioSel.append(el('option', { value: i }, [a.languageName || a.language, a.title || a.codec, a.channels > 2 ? `${a.channels}.0`.replace('6.0', '5.1').replace('8.0', '7.1') : ''].filter(Boolean).join(' · '))));
+    audioSel.value = String(P.audio);
     audioSel.classList.remove('hidden');
     audioSel.addEventListener('change', () => { const t = P.pos(); P.audio = Number(audioSel.value); P.direct = false; modeLabel.textContent = 'vom Server umgewandelt'; P.load(t); });
   }
   const saved = progress.get(item.key);
   const from = startAt ?? (saved && !saved.watched && saved.pos > 60 ? saved.pos - 3 : 0);
 
-  P.direct = canPlayDirect(info);
+  // Direkt nur, wenn die bevorzugte Sprache die erste Tonspur ist (der Browser spielt immer Spur 1).
+  P.direct = P.audio === 0 && canPlayDirect(info);
   modeLabel.textContent = P.direct ? 'Direkt' : 'vom Server umgewandelt';
   if (P.direct) {
     video.src = `/stream/${kindPath}/${item.id}`;

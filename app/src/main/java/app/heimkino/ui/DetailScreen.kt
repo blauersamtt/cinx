@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.ui.draw.alpha
 import app.heimkino.LocalApp
+import app.heimkino.data.Credits
 import app.heimkino.data.Kind
 import app.heimkino.data.Library
 import app.heimkino.data.Media
@@ -68,6 +69,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
     var item by remember { mutableStateOf<Media?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var episodes by remember { mutableStateOf<List<Media>?>(null) }
+    var credits by remember { mutableStateOf<Credits?>(null) }
     var season by rememberSaveable { mutableIntStateOf(-1) }
 
     LaunchedEffect(id, lib) {
@@ -75,6 +77,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
             val loaded = lib.byKey(id)
             item = loaded
             if (loaded.kind == Kind.Series) episodes = lib.episodes(loaded.id)
+            if (loaded.kind == Kind.Movie) credits = runCatching { lib.credits(loaded.id) }.getOrNull()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -123,13 +126,10 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
                         if (n > 0) add(if (n == 1) "1 Staffel" else "$n Staffeln")
                     } else if (it.runtimeMin > 0) add(runtimeLabel(it.runtimeMin))
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    MetaRow(meta, it.certification)
-                    it.rating?.let { r ->
-                        Spacer(Modifier.width(10.dp))
-                        Icon(Icons.Rounded.Star, null, tint = HK.Accent, modifier = Modifier.padding(end = 2.dp))
-                        Text(String.format(Locale.GERMAN, "%.1f", r), style = MaterialTheme.typography.bodyMedium, color = HK.Muted)
-                    }
+                MetaRow(meta, it.certification)
+                if (it.scores.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    ScoreRow(it.scores)
                 }
                 Spacer(Modifier.height(16.dp))
 
@@ -174,6 +174,30 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
                     Spacer(Modifier.height(10.dp))
                     Text("Genres: " + it.genres.joinToString(", "), style = MaterialTheme.typography.bodySmall, color = HK.Muted)
                 }
+                val c = credits
+                val t = it.tech
+                val facts = listOf(
+                    "Regie" to c?.directors.orEmpty().joinToString(", "),
+                    "Drehbuch" to c?.writers.orEmpty().joinToString(", "),
+                    "Video" to t?.video.orEmpty(),
+                    "Ton" to t?.audio.orEmpty(),
+                    "Untertitel" to t?.subtitles.orEmpty(),
+                    "Datei" to (t?.sizeBytes?.takeIf { s -> s > 0 }?.let { s -> String.format(Locale.GERMAN, "%.1f GB", s / 1e9) } ?: ""),
+                )
+                if (facts.any { f -> f.second.isNotBlank() }) {
+                    Spacer(Modifier.height(16.dp))
+                    InfoTable(facts)
+                }
+            }
+        }
+        credits?.cast?.takeIf { c -> c.isNotEmpty() }?.let { cast ->
+            item {
+                Text(
+                    "Besetzung",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 10.dp),
+                )
+                CastRow(cast)
             }
         }
 
