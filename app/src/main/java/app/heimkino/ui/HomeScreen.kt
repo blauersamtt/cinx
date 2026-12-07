@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.heimkino.data.Kind
 import app.heimkino.data.Library
 import app.heimkino.data.Media
@@ -290,7 +291,8 @@ private fun HomeContent(
         posterRow("Neue Folgen", newSeries, onOpen)
         posterRow("Top bewertete Filme", topMovies, onOpen)
         posterRow("Top bewertete Serien", topSeries, onOpen)
-        genreRows.forEach { (g, list) -> posterRow(g, list, onOpen) }
+        // Mixed rows: a small FILM/SERIE tag on each poster, so nothing looks misfiled.
+        genreRows.forEach { (g, list) -> posterRow(g, list, onOpen, kindTag = true) }
         posterRow("Zufällig für dich", random, onOpen)
     }
 }
@@ -370,13 +372,35 @@ private fun androidx.compose.foundation.lazy.LazyListScope.posterRow(
     title: String,
     list: List<Media>,
     onOpen: (String) -> Unit,
+    kindTag: Boolean = false,
 ) {
     if (list.isEmpty()) return
     item(key = title) {
         Section(title) {
-            items(list, key = { it.key }) { PosterCard(it.poster, it.title) { onOpen(it.key) } }
+            items(list, key = { it.key }) { m ->
+                PosterCard(m.poster, m.title, badge = if (kindTag) ({ KindTag(m.kind) }) else null) { onOpen(m.key) }
+            }
         }
     }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.KindTag(kind: app.heimkino.data.Kind) {
+    val movie = kind == app.heimkino.data.Kind.Movie
+    androidx.compose.material3.Text(
+        if (movie) "FILM" else "SERIE",
+        color = if (movie) HK.Text else androidx.compose.ui.graphics.Color.Black,
+        fontSize = 10.sp,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+        modifier = Modifier
+            .align(androidx.compose.ui.Alignment.TopStart)
+            .padding(5.dp)
+            .background(
+                if (movie) androidx.compose.ui.graphics.Color(0xCC1B1B22) else HK.Accent,
+                androidx.compose.foundation.shape.RoundedCornerShape(50),
+            )
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
 }
 
 @Composable

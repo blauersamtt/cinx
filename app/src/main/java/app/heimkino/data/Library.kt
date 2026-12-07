@@ -371,7 +371,7 @@ class Library(private val cfg: ServerConfig) {
         poster = cover("sonarr", id, "poster-500.jpg"),
         backdrop = if (images.any { it.coverType == "fanart" }) cover("sonarr", id, "fanart.jpg") else null,
         logo = if (hasLogo(images)) cover("sonarr", id, "clearlogo.png") else null,
-        added = previousAiring ?: added.orEmpty(),
+        added = added.orEmpty(),
         playable = (statistics?.episodeFileCount ?: 0) > 0,
         // Seasons with files; specials (season 0) last.
         seasonNumbers = seasons.filter { (it.statistics?.episodeFileCount ?: 0) > 0 }.map { it.seasonNumber }
@@ -401,8 +401,14 @@ class Library(private val cfg: ServerConfig) {
     suspend fun series(force: Boolean = false): List<Media> {
         if (!cfg.hasSonarr) return emptyList()
         return cached("series", force) {
+            // "Neu" = newest downloaded episode (Sonarr import history), not the air date.
+            val lastImport = runCatching {
+                get("/sonarr/api/v3/history?page=1&pageSize=500&sortKey=date&sortDirection=descending&eventType=3", SonarrHistoryPage.serializer())
+                    .records.filter { it.seriesId > 0 }.groupBy { it.seriesId }.mapValues { (_, v) -> v.maxOf { it.date } }
+            }.getOrDefault(emptyMap())
             get("/sonarr/api/v3/series", ListSerializer(SonarrSeries.serializer()))
-                .filter { (it.statistics?.episodeFileCount ?: 0) > 0 }.map { it.toMedia() }
+                .filter { (it.statistics?.episodeFileCount ?: 0) > 0 }
+                .map { s -> s.toMedia().let { m -> lastImport[s.id]?.let { m.copy(added = it) } ?: m } }
         }
     }
 
@@ -544,3 +550,9 @@ suspend fun pairToken(url: String, code: String, deviceName: String): String {
 
 suspend fun serverInfo(cfg: ServerConfig): ServerInfo =
     Net.json.decodeFromString(ServerInfo.serializer(), Net.get(cfg.base + "/api/info", cfg.auth))
+
+@Serializable
+data class SonarrHistoryPage(val records: List<SonarrHistoryRecord> = emptyList())
+
+@Serializable
+data class SonarrHistoryRecord(val seriesId: Int = 0, val date: String = "")
