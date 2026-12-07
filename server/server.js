@@ -14,7 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const env = (k, d = '') => (process.env[k] ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -900,8 +900,11 @@ const server = http.createServer((req, res) => {
 });
 server.requestTimeout = 0;
 server.listen(BOOT.port, async () => {
-  fs.rmSync(BOOT.workDir, { recursive: true, force: true });
+  // Empty the work dir but keep the dir itself: in Docker it is often a tmpfs mount point that cannot be removed.
   fs.mkdirSync(BOOT.workDir, { recursive: true });
+  for (const name of fs.readdirSync(BOOT.workDir)) {
+    try { fs.rmSync(path.join(BOOT.workDir, name), { recursive: true, force: true }); } catch (e) { log(`Aufräumen: ${e.message}`); }
+  }
   log(`Heimkino-Server ${VERSION} auf Port ${BOOT.port}`);
   if (!S.adminHash) log(`Erster Start: Einrichtung im Browser unter http://<server-ip>:${BOOT.port}/admin`);
   await detectHw();
