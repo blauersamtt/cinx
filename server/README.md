@@ -1,11 +1,16 @@
-# Heimkino-Server
+# CINX-Server
 
-Privater Medienserver als Docker-App. Er ersetzt Plex und Seerr, ohne Konto, ohne Cloud und ohne Tracking.
+**Dein Kino. Dein Server.** CINX (früher „Heimkino“) ist ein privater Medienserver als Docker-App. Er ersetzt Plex und Seerr, ohne Konto, ohne Cloud und ohne Tracking.
 
 - Er liest **dieselben Ordner** wie Radarr und Sonarr (und bisher Plex). Er liest nur, es entsteht **keine zweite Kopie**.
 - Was das Gerät selbst abspielen kann, wird **unverändert gestreamt**. Alles andere wird **live umgewandelt**, z.B. HEVC 10-bit oder DTS. Er nutzt dafür Intel Quick Sync oder AMD, sonst die CPU.
 - Anfragen laufen über Radarr/Sonarr, der Download-Fortschritt kommt von SABnzbd. Die API-Keys bleiben auf dem Server.
 - **Web-Version** unter `http://SERVER-IP:8787`, dazu die **Android-App** für Handy, Tablet und Android TV / Google TV.
+- **Profile** für alle im Haushalt: eigener Fortschritt, optional PIN, Kinderprofile mit Altersgrenze.
+- **Detailseiten** wie bei Plex: Besetzung & Crew mit Fotos, Bewertungen (IMDb, Rotten Tomatoes, TMDB, TVmaze), Regie/Drehbuch, Ton- und Untertitelwahl.
+- **Entdecken** wie bei Seerr: Suche nach allen Filmen und Serien, Kürzlich hinzugefügt, Letzte Anfragen (wer hat was angefragt), Merkliste pro Profil. Mit TMDB-Schlüssel zusätzlich Trends, Beliebt, Demnächst, Genres und „Weil du … geschaut hast“.
+
+Marke, Farben und Logo: siehe Ordner `brand/`.
 
 ## Installation auf Unraid
 
@@ -37,22 +42,32 @@ Bei Synology und anderen Systemen setzt du `PUID`/`PGID` auf deine eigene User-I
 2. **Dienste:** Trage Adresse und API-Key von Radarr, Sonarr und SABnzbd ein. Die Keys stehen jeweils unter *Settings → General*. Verwende die IP des Servers, nicht `localhost`. Mit **Testen** prüfst du die Verbindung.
 3. **Medienordner:** Mit **Ordner prüfen** siehst du, ob jeder Radarr/Sonarr-Ordner gefunden wird. Im Normalfall klappt das von selbst. Falls nicht, ergänzt du eine Zuordnung von Hand, z.B. `/movies` → `/media/data/movies`.
 4. **Umwandlung:** Hier steht, ob Quick Sync/VAAPI erkannt wurde. Außerdem stellst du die höchste Qualität beim Umwandeln ein (720p bis 4K).
-5. **Geräte verbinden:** Mit **Code erzeugen** bekommst du einen 6-stelligen Code. Er gilt 10 Minuten und nur für ein Gerät.
-
+5. **TMDB (optional):** Für die Vorschläge auf *Entdecken* trägst du einen kostenlosen TMDB-Schlüssel ein. Du bekommst ihn auf themoviedb.org unter *Einstellungen → API* (API-Key v3 oder Lesezugriffs-Token). Ohne Schlüssel funktionieren Suche, Anfragen und Merkliste trotzdem.
 Danach auf **Speichern** klicken.
+
+Die Verwaltung hat links eine Leiste mit allen Bereichen:
+
+- **Übersicht:** Was gerade läuft (wer, welches Gerät, direkt oder umgewandelt), Auslastung, Bibliothek und Speicherplatz.
+- **Wiedergabe:** Laufende Streams (lassen sich beenden) und der Verlauf.
+- **Protokoll:** Die letzten 500 Zeilen des Servers, mit Filter.
+- **Profile:** Wer CINX nutzt. Jedes Profil hat einen eigenen Fortschritt. Optional mit PIN, als Kinderprofil mit Altersgrenze (0, 6, 12 oder 16) und mit oder ohne Recht auf Anfragen/Downloads.
+- **Geräte:** Jedes Gerät bekommt einen eigenen Zugang. Du kannst es umbenennen, fest einem Profil zuordnen oder sperren. Mit **Code erzeugen** verbindest du ein neues Gerät (6 Ziffern, 10 Minuten gültig). Gehört das Gerät niemandem fest, fragt es beim Start „Wer schaut?“.
 
 ## Apps verbinden
 
 - **Browser:** Öffne `http://SERVER-IP:8787`. Melde dich mit einem Kopplungscode an, oder mit dem Admin-Passwort.
-- **Android / Android TV:** Installiere die APK. Trage unter *Einstellungen* die Adresse `http://SERVER-IP:8787` und den 6-stelligen Code ein. Dann wählst du *Verbindung testen* und *Speichern*.
+- **Android / Android TV:** Installiere die APK (`CINX-x.y.z.apk`). Tippe auf *Server hinzufügen*, trage die Adresse `http://SERVER-IP:8787` und den 6-stelligen Code ein. Du kannst mehrere Server hinzufügen und in den Einstellungen zwischen ihnen wechseln.
   Auf dem Fernseher bedienst du alles mit der Fernbedienung:
   - Ein Textfeld öffnest du mit OK, danach erscheint die Tastatur.
   - Im Player springst du mit links/rechts 10 Sekunden, mit OK erscheinen die Bedienelemente.
-  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install Heimkino.apk`, wenn das Entwickler-Debugging aktiv ist.
+  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install CINX-0.4.0.apk`, wenn das Entwickler-Debugging aktiv ist.
 
 ## Von unterwegs
 
-Am besten nutzt du **Tailscale** auf dem Server (Unraid: Plugin *Tailscale*) und auf dem Handy. Dann trägst du in der App die Tailscale-IP ein. Port 8787 **nicht** im Router freigeben.
+Am besten nutzt du **Tailscale** auf dem Server und auf dem Handy. Port 8787 **nicht** im Router freigeben.
+
+- **Unraid 7:** Im Container unter *Bearbeiten* den Schalter **Use Tailscale** aktivieren und einen Namen vergeben, z.B. `cinx`. Beim ersten Start steht im Container-Log ein Anmeldelink. Danach ist CINX unter `http://cinx:8787` erreichbar, bzw. über die Tailscale-IP des Containers.
+- **Ältere Unraid-Versionen:** Plugin *Tailscale* installieren. Dann trägst du in der App die Tailscale-IP des Servers ein.
 
 ## Passwort vergessen
 
@@ -65,7 +80,8 @@ Normalerweise brauchst du sie nicht. Wenn du sie setzt, haben sie Vorrang vor de
 | Variable | Bedeutung |
 |---|---|
 | `RADARR_URL`, `RADARR_KEY`, `SONARR_URL`, `SONARR_KEY`, `SAB_URL`, `SAB_KEY` | Dienste |
-| `HEIMKINO_TOKEN` | festes Token für die Apps |
+| `TMDB_KEY` | TMDB-Schlüssel für Entdecken |
+| `HEIMKINO_TOKEN` | festes gemeinsames Token für ältere Apps |
 | `PATH_MAP` | `/movies=/media/movies;/tv=/media/tv` |
 | `MEDIA_DIRS` | wo nach Ordnern gesucht wird (Standard `/media`) |
 | `HWACCEL` | `auto`, `vaapi`, `qsv` oder `none` |
@@ -74,7 +90,7 @@ Normalerweise brauchst du sie nicht. Wenn du sie setzt, haben sie Vorrang vor de
 
 ## Image (privat auf GitHub)
 
-Bei jedem Push auf `main` baut GitHub Actions (`.github/workflows/docker.yml`) das Image `ghcr.io/blauersamtt/heimkino-server` für amd64 und arm64. Das Image ist **privat**, deshalb muss sich Unraid einmal bei GitHub anmelden.
+Bei jedem Push auf `main` baut GitHub Actions (`.github/workflows/docker.yml`) das Image `ghcr.io/blauersamtt/cinx-server` für amd64 und arm64. Unter dem alten Namen `ghcr.io/blauersamtt/heimkino-server` erscheint dasselbe Image weiterhin, bestehende Container laufen also ohne Änderung weiter. Das Image ist **privat**, deshalb muss sich Unraid einmal bei GitHub anmelden.
 
 1. Auf GitHub unter *Settings → Developer settings → Personal access tokens → Tokens (classic)* ein Token erstellen, nur mit dem Recht **read:packages**.
 2. Im Unraid-Terminal einmal ausführen. Den Token gibst du bei der Passwortabfrage ein.
@@ -86,7 +102,7 @@ Bei jedem Push auf `main` baut GitHub Actions (`.github/workflows/docker.yml`) d
    echo "DEIN-TOKEN" | docker login ghcr.io -u blauersamtt --password-stdin
    ```
 
-Wenn andere den Server nutzen sollen, stellst du das Paket auf GitHub auf *public*, dann entfällt die Anmeldung. Ohne GitHub geht es auch so: `docker build -t heimkino-server server/`
+Wenn andere den Server nutzen sollen, stellst du das Paket auf GitHub auf *public*, dann entfällt die Anmeldung. Ohne GitHub geht es auch so: `docker build -t cinx-server server/`
 
 ## Prüfen
 
@@ -99,6 +115,6 @@ Meldet ein Film „Datei nicht lesbar“, prüfst du auf `/admin` unter *Medieno
 ## Grenzen
 
 - Beim Umwandeln wird HDR nicht in SDR umgerechnet, die Farben wirken dann blass.
-- Bei der Umwandlung gehen Untertitel verloren. Direkt abgespielte Dateien behalten beides.
+- Text-Untertitel (SRT, ASS, WebVTT, eingebettet oder als Datei daneben wie `Film.de.srt`) gehen immer. Bild-Untertitel (PGS, VobSub) gehen nur, wenn das Gerät die Datei direkt abspielt.
 - Im Browser startet Spulen bei umgewandelten Filmen den Stream an der neuen Stelle neu. Das dauert 1–2 Sekunden.
-- Der Wiedergabe-Fortschritt wird pro Gerät gespeichert (App bzw. Browser) und nicht zwischen den Geräten abgeglichen.
+- Besetzung und Bewertungen von Serien kommen von TVmaze (ohne Schlüssel, braucht Internet). Filme nutzen die Daten von Radarr (TMDB).

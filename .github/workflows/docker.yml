@@ -1,5 +1,6 @@
 # Baut das Docker-Image bei jedem Push auf main und bei Tags (v*) und veröffentlicht es
-# als ghcr.io/<github-name>/heimkino-server (amd64 + arm64).
+# als ghcr.io/<github-name>/cinx-server und, damit bestehende Installationen weiterlaufen,
+# zusätzlich als ghcr.io/<github-name>/heimkino-server (amd64 + arm64).
 name: docker
 
 on:
@@ -27,7 +28,9 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/heimkino-server
+          images: |
+            ghcr.io/${{ github.repository_owner }}/cinx-server
+            ghcr.io/${{ github.repository_owner }}/heimkino-server
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}

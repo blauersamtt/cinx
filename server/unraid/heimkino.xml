@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- Unraid-Vorlage für den Heimkino-Server.
+<!-- Unraid-Vorlage für den CINX-Server (Container-Name und Ordner heissen weiterhin "heimkino").
      Installation: Datei nach /boot/config/plugins/dockerMan/templates-user/my-heimkino.xml kopieren,
      dann Docker → Add Container → Template "heimkino" wählen. -->
 <Container version="2">
@@ -12,7 +12,7 @@
   <Privileged>false</Privileged>
   <Support/>
   <Project/>
-  <Overview>Privater Medienserver für die Heimkino-App (Android, Android TV und Browser). Spielt deine Filme und Serien aus Radarr/Sonarr ab und wandelt sie bei Bedarf live um (Intel Quick Sync / AMD). Anfragen und SABnzbd-Downloads sind in einer Oberfläche gebündelt. Ohne Konto, ohne Cloud, ohne Tracking. Einrichtung im Browser über die WebUI.</Overview>
+  <Overview>CINX – Dein Kino. Dein Server. Privater Medienserver für die CINX-App (Android, Android TV und Browser). Spielt deine Filme und Serien aus Radarr/Sonarr ab und wandelt sie bei Bedarf live um (Intel Quick Sync / AMD). Anfragen und SABnzbd-Downloads sind in einer Oberfläche gebündelt. Ohne Konto, ohne Cloud, ohne Tracking. Einrichtung im Browser über die WebUI.</Overview>
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:8787]/admin</WebUI>
   <TemplateURL/>

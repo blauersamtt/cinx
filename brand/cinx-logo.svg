@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 160">
+  <defs>
+    <linearGradient id="glut" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FF3D2E"/><stop offset="1" stop-color="#FFB238"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="#F4F4F6" stroke-width="26" stroke-linecap="square" stroke-linejoin="miter">
+    <!-- C -->
+    <path d="M118 40H64Q40 40 40 64V96Q40 120 64 120H118"/>
+    <!-- I -->
+    <path d="M168 40V120"/>
+  </g>
+  <!-- N -->
+  <path d="M205 133V27H231L285 95V27H311V133H285L231 65V133Z" fill="#F4F4F6"/>
+  <!-- X = brand mark -->
+  <g fill="none" stroke="url(#glut)" stroke-width="30" stroke-linecap="round">
+    <path d="M362 40 442 120"/><path d="M442 40 362 120"/>
+  </g>
+  <path d="M393 66 424 80 393 94Z" fill="#0B0B10" stroke="#0B0B10" stroke-width="5" stroke-linejoin="round"/>
+</svg>

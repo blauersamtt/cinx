@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts the Heimkino server as PUID:PGID (Unraid default 99:100) and gives it access to the GPU.
+# Starts the CINX server as PUID:PGID (Unraid default 99:100) and gives it access to the GPU.
 set -e
 
 PUID="${PUID:-99}"
