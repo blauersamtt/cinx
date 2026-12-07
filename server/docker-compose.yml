@@ -1,0 +1,26 @@
+# Heimkino-Server
+# Start:   docker compose up -d
+# Danach:  im Browser http://SERVER-IP:8787/admin öffnen. Dort Passwort festlegen und Radarr/Sonarr/SABnzbd eintragen.
+#          Mehr ist nicht nötig: Medienordner und Grafikchip erkennt der Server selbst.
+services:
+  heimkino:
+    image: ghcr.io/blauersamtt/heimkino-server:latest
+    build: .          # baut lokal, falls das Image (noch) nicht veröffentlicht ist
+    container_name: heimkino
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      PUID: "99"      # Unraid: nobody   (Synology/andere: eigene User-ID, z.B. 1000)
+      PGID: "100"     # Unraid: users
+    volumes:
+      # Einstellungen und Vorschaubilder
+      - /mnt/user/appdata/heimkino:/config
+      # Medien, nur lesend. Der Server findet die Ordner von Radarr/Sonarr darin selbst.
+      - /mnt/user:/media:ro
+    # Grafikchip (Intel Quick Sync / AMD) für schnelle Umwandlung. Ohne GPU diese zwei Zeilen löschen.
+    devices:
+      - /dev/dri:/dev/dri
+    tmpfs:
+      # Laufende Umwandlungen, wird automatisch aufgeräumt
+      - /tmp/heimkino:size=4g

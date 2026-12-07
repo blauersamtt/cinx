@@ -1,0 +1,354 @@
+package app.heimkino.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+
+/**
+ * Visible focus for TV remotes and keyboards: orange outline and a slight zoom.
+ * Put it before the clickable/focusable modifier.
+ */
+fun Modifier.focusRing(shape: Shape = RoundedCornerShape(6.dp), zoom: Float = 1.06f): Modifier = composed {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) zoom else 1f, label = "focusZoom")
+    this
+        .onFocusChanged { focused = it.isFocused || it.hasFocus }
+        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .border(if (focused) 3.dp else 0.dp, if (focused) HK.Accent else Color.Transparent, shape)
+}
+
+@Composable
+fun PosterCard(
+    url: String?,
+    title: String,
+    modifier: Modifier = Modifier,
+    width: Dp? = 112.dp,
+    badge: (@Composable BoxScope.() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val sized = if (width != null) modifier.width(width) else modifier.fillMaxWidth()
+    Box(
+        sized
+            .aspectRatio(2f / 3f)
+            .focusRing()
+            .clip(RoundedCornerShape(6.dp))
+            .background(HK.Surface)
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            title,
+            Modifier.align(Alignment.Center).padding(8.dp),
+            color = HK.Muted,
+            style = MaterialTheme.typography.labelMedium,
+            textAlign = TextAlign.Center,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (url != null) {
+            AsyncImage(
+                model = url,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+        badge?.invoke(this)
+    }
+}
+
+@Composable
+fun LandscapeCard(
+    url: String?,
+    title: String,
+    subtitle: String?,
+    progress: Float?,
+    width: Dp = 232.dp,
+    onClick: () -> Unit,
+) {
+    Column(Modifier.width(width).focusRing(zoom = 1.04f).clickable(onClick = onClick).padding(2.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(HK.Surface),
+        ) {
+            if (url != null) {
+                AsyncImage(url, title, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+            }
+            PlayBadge(Modifier.align(Alignment.Center))
+            if (progress != null && progress > 0f) {
+                ThinProgress(progress, Modifier.align(Alignment.BottomCenter).fillMaxWidth())
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (subtitle != null) {
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = HK.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+fun PlayBadge(modifier: Modifier = Modifier, size: Dp = 40.dp) {
+    Box(
+        modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.55f))
+            .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(size * 0.6f))
+    }
+}
+
+@Composable
+fun ThinProgress(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    height: Dp = 3.dp,
+    color: Color = HK.Accent,
+    track: Color = Color.White.copy(alpha = 0.25f),
+) {
+    Box(modifier.height(height).clip(RoundedCornerShape(height)).background(track)) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).background(color))
+    }
+}
+
+@Composable
+fun Section(title: String, content: LazyListScope.() -> Unit) {
+    Column(Modifier.padding(top = 18.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun Pill(text: String, selected: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(CircleShape)
+            .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+            .border(1.dp, Color.White.copy(alpha = if (selected) 0f else 0.4f), CircleShape)
+            .focusRing(CircleShape, 1.04f)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelLarge, color = HK.Text)
+    }
+}
+
+@Composable
+fun PrimaryButton(text: String, icon: ImageVector?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.focusRing(zoom = 1.04f).height(46.dp),
+        shape = RoundedCornerShape(6.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Color.White,
+            contentColor = Color.Black,
+            disabledContainerColor = HK.Surface2,
+            disabledContentColor = HK.Muted,
+        ),
+    ) {
+        if (icon != null) Icon(icon, null, Modifier.size(24.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+fun SecondaryButton(text: String, icon: ImageVector?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.focusRing(zoom = 1.04f).height(46.dp),
+        shape = RoundedCornerShape(6.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Color.White.copy(alpha = 0.18f),
+            contentColor = Color.White,
+            disabledContainerColor = HK.Surface2,
+            disabledContentColor = HK.Muted,
+        ),
+    ) {
+        if (icon != null) Icon(icon, null, Modifier.size(22.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+fun LoadingBox(modifier: Modifier = Modifier.fillMaxSize()) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(color = HK.Accent, strokeWidth = 3.dp)
+    }
+}
+
+@Composable
+fun CenterMessage(title: String, body: String, action: String? = null, onAction: () -> Unit = {}) {
+    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(8.dp))
+            Text(body, style = MaterialTheme.typography.bodyMedium, color = HK.Muted, textAlign = TextAlign.Center)
+            if (action != null) {
+                Spacer(Modifier.height(20.dp))
+                PrimaryButton(action, null, onClick = onAction)
+            }
+        }
+    }
+}
+
+@Composable
+fun MetaRow(parts: List<String>, badge: String? = null) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        parts.forEach { Text(it, style = MaterialTheme.typography.bodyMedium, color = HK.Muted) }
+        if (badge != null) {
+            Text(
+                badge,
+                style = MaterialTheme.typography.labelSmall,
+                color = HK.Text,
+                modifier = Modifier
+                    .background(HK.Surface2, RoundedCornerShape(3.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
+fun runtimeLabel(minutes: Int): String =
+    if (minutes >= 60) "${minutes / 60} Std. ${minutes % 60} Min." else "$minutes Min."
+
+/**
+ * Text fields on a TV. Moving onto a field with the remote must neither pop up the on-screen keyboard (it would
+ * grab the OK button) nor trap the focus (a text field eats the arrow keys). So on a TV a field stays read-only
+ * until OK is pressed; up/down always move to the neighbouring element. Phones are unaffected.
+ */
+@androidx.compose.runtime.Stable
+class TvField(val tv: Boolean) {
+    var editing by mutableStateOf(false)
+    val readOnly get() = tv && !editing
+}
+
+@Composable
+fun rememberTvField(): TvField {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val field = remember { TvField(ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)) }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    androidx.compose.runtime.LaunchedEffect(field.editing) {
+        if (field.editing) { kotlinx.coroutines.delay(60); keyboard?.show() }
+    }
+    return field
+}
+
+fun Modifier.tvField(field: TvField): Modifier = if (!field.tv) this else composed {
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    onFocusChanged { if (!it.isFocused) field.editing = false }
+        .onPreviewKeyEvent { e ->
+            val down = e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown
+            when (e.key) {
+                androidx.compose.ui.input.key.Key.DirectionDown -> { if (down) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Down); true }
+                androidx.compose.ui.input.key.Key.DirectionUp -> { if (down) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Up); true }
+                androidx.compose.ui.input.key.Key.DirectionCenter, androidx.compose.ui.input.key.Key.Enter,
+                androidx.compose.ui.input.key.Key.NumPadEnter -> {
+                    if (field.editing) false else { if (!down) field.editing = true; true }
+                }
+                else -> false
+            }
+        }
+}
+
+/**
+ * Big header images: on a phone in portrait they keep [ratio]; on wide screens (TV, landscape tablet) the same
+ * ratio would fill the whole screen, so the height is capped to a bit over half the screen.
+ */
+fun Modifier.heroSize(ratio: Float): Modifier = composed {
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    if (cfg.screenWidthDp > cfg.screenHeightDp) fillMaxWidth().height((cfg.screenHeightDp * 0.55f).dp)
+    else fillMaxWidth().aspectRatio(ratio)
+}
+
+/** On a TV the main button of a screen gets the focus right away, so the remote works without a first "wake" press. */
+fun Modifier.tvInitialFocus(): Modifier = composed {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val tv = remember { ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) }
+    if (!tv) return@composed this
+    val requester = remember { androidx.compose.ui.focus.FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    var done by remember { mutableStateOf(false) }
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    androidx.compose.runtime.LaunchedEffect(windowFocused) {
+        // On a cold start the window gets its focus late: wait for it, then ask until it sticks (once only,
+        // so it never pulls the focus away after the user has moved on).
+        if (!windowFocused || done) return@LaunchedEffect
+        repeat(10) {
+            kotlinx.coroutines.delay(150)
+            if (focused) { done = true; return@LaunchedEffect }
+            runCatching { requester.requestFocus() }
+        }
+        done = true
+    }
+    focusRequester(requester).onFocusChanged { if (it.isFocused) focused = true }
+}

@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<!-- Unraid-Vorlage für den Heimkino-Server.
+     Installation: Datei nach /boot/config/plugins/dockerMan/templates-user/my-heimkino.xml kopieren,
+     dann Docker → Add Container → Template "heimkino" wählen. -->
+<Container version="2">
+  <Name>heimkino</Name>
+  <Repository>ghcr.io/blauersamtt/heimkino-server:latest</Repository>
+  <Registry>https://github.com/blauersamtt/heimkino/pkgs/container/heimkino-server</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <Overview>Privater Medienserver für die Heimkino-App (Android, Android TV und Browser). Spielt deine Filme und Serien aus Radarr/Sonarr ab und wandelt sie bei Bedarf live um (Intel Quick Sync / AMD). Anfragen und SABnzbd-Downloads sind in einer Oberfläche gebündelt. Ohne Konto, ohne Cloud, ohne Tracking. Einrichtung im Browser über die WebUI.</Overview>
+  <Category>MediaServer:Video</Category>
+  <WebUI>http://[IP]:[PORT:8787]/admin</WebUI>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--tmpfs /tmp/heimkino:size=4g</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Port" Target="8787" Default="8787" Mode="tcp" Description="Port für Apps, Web-Version und Einrichtung" Type="Port" Display="always" Required="true" Mask="false">8787</Config>
+  <Config Name="Einstellungen" Target="/config" Default="/mnt/user/appdata/heimkino" Mode="rw" Description="Einstellungen und Vorschaubilder" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/heimkino</Config>
+  <Config Name="Medien" Target="/media" Default="/mnt/user" Mode="ro" Description="Ordner mit Filmen und Serien (nur lesend). /mnt/user umfasst alle Shares; der Server findet die Ordner von Radarr/Sonarr selbst." Type="Path" Display="always" Required="true" Mask="false">/mnt/user</Config>
+  <Config Name="Grafikchip" Target="/dev/dri" Default="/dev/dri" Mode="" Description="Intel Quick Sync / AMD für schnelle Umwandlung. Bei Intel zuerst das Plugin 'Intel GPU TOP' installieren. Ohne GPU leer lassen." Type="Device" Display="always" Required="false" Mask="false">/dev/dri</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Benutzer-ID (Unraid: 99 = nobody)" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Gruppen-ID (Unraid: 100 = users)" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+</Container>
