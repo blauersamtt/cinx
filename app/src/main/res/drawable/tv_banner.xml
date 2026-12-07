@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android TV launcher banner (16:9): dark background with the house/play mark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path android:fillColor="#FF0B0B0E" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#FF17171C" android:pathData="M0,120h320v60h-320z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFF2A93B"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M120,88 L160,54 L200,88 L200,132 L120,132 Z" />
+    <path android:fillColor="#FFF2A93B" android:pathData="M150,84 L150,116 L177,100 Z" />
+</vector>

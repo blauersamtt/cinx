@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heimkino · Einrichtung</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- first start: choose admin password -->
+<div id="setup" class="center hidden">
+  <form class="card" id="setupForm">
+    <div class="logo" style="font-size:26px">HEIMKINO</div>
+    <h2 style="margin:14px 0 6px">Willkommen</h2>
+    <p class="muted">Lege ein Admin-Passwort fest. Damit schützt du diese Einrichtungsseite.</p>
+    <label for="pw1">Passwort (mindestens 8 Zeichen)</label>
+    <input id="pw1" type="password" autocomplete="new-password" required minlength="8">
+    <label for="pw2">Passwort wiederholen</label>
+    <input id="pw2" type="password" autocomplete="new-password" required minlength="8">
+    <div class="status bad" id="setupMsg"></div>
+    <button class="btn accent" style="margin-top:12px;width:100%;justify-content:center">Weiter</button>
+  </form>
+</div>
+
+<!-- login -->
+<div id="login" class="center hidden">
+  <form class="card" id="loginForm">
+    <div class="logo" style="font-size:26px">HEIMKINO</div>
+    <h2 style="margin:14px 0 6px">Einrichtung</h2>
+    <label for="pw">Admin-Passwort</label>
+    <input id="pw" type="password" autocomplete="current-password" required>
+    <div class="status bad" id="loginMsg"></div>
+    <button class="btn accent" style="margin-top:12px;width:100%;justify-content:center">Anmelden</button>
+    <p class="muted" style="font-size:13px;margin-top:16px">Passwort vergessen? Lege im Ordner <span class="mono">/config</span> eine leere Datei
+      <span class="mono">reset-password</span> an und starte den Container neu.</p>
+  </form>
+</div>
+
+<!-- main -->
+<div id="main" class="admin hidden">
+  <header>
+    <h1><span class="logo">HEIMKINO</span> <span class="muted" style="font-weight:400">Einrichtung</span></h1>
+    <a class="btn small" href="/">Zur Mediathek</a>
+    <button class="btn small" id="logout">Abmelden</button>
+  </header>
+
+  <section class="card">
+    <h2>1 · Dienste</h2>
+    <p class="muted">Adresse und API-Key deiner Dienste. Die Keys bleiben auf dem Server, Geräte sehen sie nie.
+      Nutze die IP des Servers, nicht <span class="mono">localhost</span>.</p>
+    <div id="services"></div>
+  </section>
+
+  <section class="card">
+    <h2>2 · Medienordner</h2>
+    <p class="muted">Der Server findet die Ordner von Radarr und Sonarr selbst. Voraussetzung: Die Medien sind im Container unter
+      <span class="mono" id="mediaDirs">/media</span> eingebunden (nur lesend reicht).</p>
+    <button class="btn small" id="checkPaths">Ordner prüfen</button>
+    <div class="status" id="pathMsg"></div>
+    <table id="pathTable" class="hidden"><thead><tr><th>Dienst</th><th>Pfad in Radarr/Sonarr</th><th>Gefunden unter</th></tr></thead><tbody></tbody></table>
+    <details style="margin-top:14px">
+      <summary class="muted" style="cursor:pointer">Manuelle Zuordnung (nur falls nötig)</summary>
+      <label for="pathMap">Eine Zeile pro Ordner: <span class="mono">Pfad in Radarr = Pfad im Container</span></label>
+      <textarea id="pathMap" rows="3" class="mono" placeholder="/movies = /media/filme"></textarea>
+      <div class="lock hidden" id="pathMapLock">Per Umgebungsvariable PATH_MAP festgelegt</div>
+      <div id="autoMap" class="muted" style="font-size:13px;margin-top:8px"></div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>3 · Umwandlung</h2>
+    <p class="muted">Kann ein Gerät eine Datei nicht direkt abspielen, wandelt der Server sie live um. Mit Grafikchip (Intel Quick Sync, AMD) geht das schnell und sparsam.</p>
+    <p>Status: <b id="hwDetail">…</b> <button class="btn small" id="hwRetest" style="margin-left:8px">Neu prüfen</button></p>
+    <div class="row">
+      <div class="grow">
+        <label for="hwaccel">Grafikchip</label>
+        <select id="hwaccel">
+          <option value="auto">Automatisch erkennen (empfohlen)</option>
+          <option value="vaapi">VAAPI (Intel / AMD)</option>
+          <option value="qsv">Intel Quick Sync (QSV)</option>
+          <option value="none">Aus, nur CPU</option>
+        </select>
+      </div>
+      <div class="grow">
+        <label for="maxHeight">Höchste Qualität beim Umwandeln</label>
+        <select id="maxHeight">
+          <option value="720">720p</option><option value="1080">1080p (empfohlen)</option>
+          <option value="1440">1440p</option><option value="2160">4K</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>4 · Geräte verbinden</h2>
+    <p class="muted">Handy, Android-TV oder Browser: Erzeuge einen Kopplungscode und gib ihn auf dem Gerät ein. Der Code gilt 10 Minuten und nur einmal.</p>
+    <p>Serveradresse für die App: <b class="mono" id="serverAddr"></b></p>
+    <button class="btn accent" id="pairBtn">Kopplungscode erzeugen</button>
+    <div id="pairBox" class="hidden">
+      <div class="code" id="pairCode"></div>
+      <div class="muted" id="pairLeft"></div>
+    </div>
+    <details style="margin-top:16px">
+      <summary class="muted" style="cursor:pointer">Token anzeigen oder erneuern</summary>
+      <p class="muted" style="font-size:13px">Das Token ist der dauerhafte Schlüssel der Apps. Erneuern meldet alle Geräte und Browser ab.</p>
+      <div class="row">
+        <button class="btn small" id="showToken">Anzeigen</button>
+        <button class="btn small" id="renewToken">Erneuern</button>
+      </div>
+      <p class="mono" id="tokenOut"></p>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>Admin-Passwort ändern</h2>
+    <div class="row">
+      <div class="grow"><label for="newPw">Neues Passwort</label><input id="newPw" type="password" autocomplete="new-password" minlength="8"></div>
+      <button class="btn" id="pwBtn">Ändern</button>
+    </div>
+    <div class="status" id="pwMsg"></div>
+  </section>
+
+  <p class="muted" style="text-align:center;font-size:13px">Heimkino-Server <span id="version"></span> · ohne Konto, ohne Cloud, ohne Tracking</p>
+
+  <div class="savebar">
+    <span class="status" id="saveMsg" style="align-self:center"></span>
+    <button class="btn accent" id="save">Speichern</button>
+  </div>
+</div>
+
+<script src="/admin.js"></script>
+</body>
+</html>
