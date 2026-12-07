@@ -3,132 +3,263 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Heimkino · Einrichtung</title>
+<title>CINX · Verwaltung</title>
 <link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="admin-body">
+
+<template id="logoTpl">
+  <svg class="wordmark" viewBox="0 0 560 160" aria-label="CINX" role="img">
+    <defs><linearGradient id="lgA" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF3D2E"/><stop offset="1" stop-color="#FFB238"/></linearGradient></defs>
+    <g fill="none" stroke="#F4F4F6" stroke-width="26" stroke-linecap="square"><path d="M118 40H64Q40 40 40 64V96Q40 120 64 120H118"/><path d="M168 40V120"/></g>
+    <path d="M205 133V27H231L285 95V27H311V133H285L231 65V133Z" fill="#F4F4F6"/>
+    <g fill="none" stroke="url(#lgA)" stroke-width="30" stroke-linecap="round"><path d="M362 40 442 120"/><path d="M442 40 362 120"/></g>
+    <path d="M393 66 424 80 393 94Z" fill="#0B0B10" stroke="#0B0B10" stroke-width="5" stroke-linejoin="round"/>
+  </svg>
+</template>
 
 <!-- first start: choose admin password -->
 <div id="setup" class="center hidden">
   <form class="card" id="setupForm">
-    <div class="logo" style="font-size:26px">HEIMKINO</div>
-    <h2 style="margin:14px 0 6px">Willkommen</h2>
-    <p class="muted">Lege ein Admin-Passwort fest. Damit schützt du diese Einrichtungsseite.</p>
+    <div class="logo-slot"></div>
+    <h2 style="margin:18px 0 6px">Willkommen bei CINX</h2>
+    <p class="muted">Lege ein Admin-Passwort fest. Damit schützt du die Verwaltung deines Servers.</p>
     <label for="pw1">Passwort (mindestens 8 Zeichen)</label>
     <input id="pw1" type="password" autocomplete="new-password" required minlength="8">
     <label for="pw2">Passwort wiederholen</label>
     <input id="pw2" type="password" autocomplete="new-password" required minlength="8">
     <div class="status bad" id="setupMsg"></div>
-    <button class="btn accent" style="margin-top:12px;width:100%;justify-content:center">Weiter</button>
+    <button class="btn accent wide" style="margin-top:12px">Weiter</button>
   </form>
 </div>
 
 <!-- login -->
 <div id="login" class="center hidden">
   <form class="card" id="loginForm">
-    <div class="logo" style="font-size:26px">HEIMKINO</div>
-    <h2 style="margin:14px 0 6px">Einrichtung</h2>
+    <div class="logo-slot"></div>
+    <h2 style="margin:18px 0 6px">Verwaltung</h2>
     <label for="pw">Admin-Passwort</label>
     <input id="pw" type="password" autocomplete="current-password" required>
     <div class="status bad" id="loginMsg"></div>
-    <button class="btn accent" style="margin-top:12px;width:100%;justify-content:center">Anmelden</button>
+    <button class="btn accent wide" style="margin-top:12px">Anmelden</button>
     <p class="muted" style="font-size:13px;margin-top:16px">Passwort vergessen? Lege im Ordner <span class="mono">/config</span> eine leere Datei
       <span class="mono">reset-password</span> an und starte den Container neu.</p>
   </form>
 </div>
 
 <!-- main -->
-<div id="main" class="admin hidden">
-  <header>
-    <h1><span class="logo">HEIMKINO</span> <span class="muted" style="font-weight:400">Einrichtung</span></h1>
-    <a class="btn small" href="/">Zur Mediathek</a>
-    <button class="btn small" id="logout">Abmelden</button>
-  </header>
-
-  <section class="card">
-    <h2>1 · Dienste</h2>
-    <p class="muted">Adresse und API-Key deiner Dienste. Die Keys bleiben auf dem Server, Geräte sehen sie nie.
-      Nutze die IP des Servers, nicht <span class="mono">localhost</span>.</p>
-    <div id="services"></div>
-  </section>
-
-  <section class="card">
-    <h2>2 · Medienordner</h2>
-    <p class="muted">Der Server findet die Ordner von Radarr und Sonarr selbst. Voraussetzung: Die Medien sind im Container unter
-      <span class="mono" id="mediaDirs">/media</span> eingebunden (nur lesend reicht).</p>
-    <button class="btn small" id="checkPaths">Ordner prüfen</button>
-    <div class="status" id="pathMsg"></div>
-    <table id="pathTable" class="hidden"><thead><tr><th>Dienst</th><th>Pfad in Radarr/Sonarr</th><th>Gefunden unter</th></tr></thead><tbody></tbody></table>
-    <details style="margin-top:14px">
-      <summary class="muted" style="cursor:pointer">Manuelle Zuordnung (nur falls nötig)</summary>
-      <label for="pathMap">Eine Zeile pro Ordner: <span class="mono">Pfad in Radarr = Pfad im Container</span></label>
-      <textarea id="pathMap" rows="3" class="mono" placeholder="/movies = /media/filme"></textarea>
-      <div class="lock hidden" id="pathMapLock">Per Umgebungsvariable PATH_MAP festgelegt</div>
-      <div id="autoMap" class="muted" style="font-size:13px;margin-top:8px"></div>
-    </details>
-  </section>
-
-  <section class="card">
-    <h2>3 · Umwandlung</h2>
-    <p class="muted">Kann ein Gerät eine Datei nicht direkt abspielen, wandelt der Server sie live um. Mit Grafikchip (Intel Quick Sync, AMD) geht das schnell und sparsam.</p>
-    <p>Status: <b id="hwDetail">…</b> <button class="btn small" id="hwRetest" style="margin-left:8px">Neu prüfen</button></p>
-    <div class="row">
-      <div class="grow">
-        <label for="hwaccel">Grafikchip</label>
-        <select id="hwaccel">
-          <option value="auto">Automatisch erkennen (empfohlen)</option>
-          <option value="vaapi">VAAPI (Intel / AMD)</option>
-          <option value="qsv">Intel Quick Sync (QSV)</option>
-          <option value="none">Aus, nur CPU</option>
-        </select>
-      </div>
-      <div class="grow">
-        <label for="maxHeight">Höchste Qualität beim Umwandeln</label>
-        <select id="maxHeight">
-          <option value="720">720p</option><option value="1080">1080p (empfohlen)</option>
-          <option value="1440">1440p</option><option value="2160">4K</option>
-        </select>
-      </div>
+<div id="main" class="adm hidden">
+  <aside class="side">
+    <div class="side-brand"><div class="logo-slot"></div><span>Verwaltung</span></div>
+    <nav id="nav">
+      <div class="nav-group">Server</div>
+      <a href="#overview" data-page="overview"><i>◉</i>Übersicht</a>
+      <a href="#playing" data-page="playing"><i>▶</i>Wiedergaben<b class="pill-count hidden" id="navPlaying"></b></a>
+      <a href="#log" data-page="log"><i>≡</i>Protokoll</a>
+      <div class="nav-group">Zugang</div>
+      <a href="#users" data-page="users"><i>☺</i>Profile</a>
+      <a href="#devices" data-page="devices"><i>▢</i>Geräte</a>
+      <a href="#security" data-page="security"><i>⚿</i>Sicherheit</a>
+      <div class="nav-group">Einstellungen</div>
+      <a href="#services" data-page="services"><i>⇄</i>Dienste</a>
+      <a href="#library" data-page="library"><i>▤</i>Bibliothek</a>
+      <a href="#transcode" data-page="transcode"><i>⚙</i>Umwandlung</a>
+    </nav>
+    <div class="side-foot">
+      <a class="btn small" href="/">Zur Mediathek</a>
+      <button class="btn small" id="logout">Abmelden</button>
+      <div class="muted" style="font-size:12px;margin-top:10px">CINX Server <span id="version"></span><br>ohne Konto, ohne Cloud, ohne Tracking</div>
     </div>
-  </section>
+  </aside>
 
-  <section class="card">
-    <h2>4 · Geräte verbinden</h2>
-    <p class="muted">Handy, Android-TV oder Browser: Erzeuge einen Kopplungscode und gib ihn auf dem Gerät ein. Der Code gilt 10 Minuten und nur einmal.</p>
-    <p>Serveradresse für die App: <b class="mono" id="serverAddr"></b></p>
-    <button class="btn accent" id="pairBtn">Kopplungscode erzeugen</button>
-    <div id="pairBox" class="hidden">
-      <div class="code" id="pairCode"></div>
-      <div class="muted" id="pairLeft"></div>
-    </div>
-    <details style="margin-top:16px">
-      <summary class="muted" style="cursor:pointer">Token anzeigen oder erneuern</summary>
-      <p class="muted" style="font-size:13px">Das Token ist der dauerhafte Schlüssel der Apps. Erneuern meldet alle Geräte und Browser ab.</p>
-      <div class="row">
-        <button class="btn small" id="showToken">Anzeigen</button>
-        <button class="btn small" id="renewToken">Erneuern</button>
+  <main class="content">
+    <!-- ============ Übersicht ============ -->
+    <section class="page" data-page="overview">
+      <h1>Übersicht</h1>
+      <div class="tiles" id="tiles"></div>
+      <div class="grid2">
+        <div class="card"><h2>Läuft gerade</h2><div id="ovPlaying"></div></div>
+        <div class="card"><h2>Bibliothek</h2><div id="ovLibrary"></div></div>
+        <div class="card"><h2>Zuletzt gesehen</h2><div id="ovHistory"></div></div>
+        <div class="card"><h2>Server</h2><div id="ovServer"></div></div>
       </div>
-      <p class="mono" id="tokenOut"></p>
-    </details>
-  </section>
+    </section>
 
-  <section class="card">
-    <h2>Admin-Passwort ändern</h2>
-    <div class="row">
-      <div class="grow"><label for="newPw">Neues Passwort</label><input id="newPw" type="password" autocomplete="new-password" minlength="8"></div>
-      <button class="btn" id="pwBtn">Ändern</button>
+    <!-- ============ Wiedergaben ============ -->
+    <section class="page" data-page="playing">
+      <h1>Wiedergaben</h1>
+      <div class="card"><h2>Läuft gerade</h2><p class="muted">Aktualisiert sich alle paar Sekunden. Mit <b>Beenden</b> stoppst du eine Wiedergabe auf dem Gerät.</p><div id="plPlaying"></div></div>
+      <div class="card"><h2>Verlauf</h2><div class="tablewrap"><table class="tbl" id="histTable"><thead><tr><th>Wann</th><th>Profil</th><th>Gerät</th><th>Titel</th><th>Wiedergabe</th><th>Gesehen</th></tr></thead><tbody></tbody></table></div></div>
+    </section>
+
+    <!-- ============ Protokoll ============ -->
+    <section class="page" data-page="log">
+      <h1>Protokoll</h1>
+      <div class="row" style="margin-bottom:12px">
+        <div class="grow"><input id="logFilter" placeholder="Filtern, z.B. ffmpeg oder Fehler"></div>
+        <label class="check"><input type="checkbox" id="logErrors"> nur Fehler</label>
+        <button class="btn small" id="logCopy">Kopieren</button>
+      </div>
+      <pre class="log" id="logOut"></pre>
+    </section>
+
+    <!-- ============ Profile ============ -->
+    <section class="page" data-page="users">
+      <h1>Profile</h1>
+      <p class="muted">Jedes Profil hat seinen eigenen Fortschritt, seine eigene „Weiterschauen“-Liste und eigene Rechte – wie bei Plex Home.
+        Auf geteilten Geräten (z.B. dem Fernseher) fragt CINX beim Start „Wer schaut?“.</p>
+      <div class="profiles" id="profileGrid"></div>
+    </section>
+
+    <!-- ============ Geräte ============ -->
+    <section class="page" data-page="devices">
+      <h1>Geräte</h1>
+      <div class="card">
+        <h2>Gerät verbinden</h2>
+        <p class="muted">Erzeuge einen Code und gib ihn in der App oder im Browser ein. Er gilt 10 Minuten und nur für ein Gerät.
+          Serveradresse für die App: <b class="mono" id="serverAddr"></b></p>
+        <div class="row">
+          <div class="grow"><label for="pairUser">Für wen ist das Gerät?</label>
+            <select id="pairUser"></select></div>
+          <button class="btn accent" id="pairBtn">Code erzeugen</button>
+        </div>
+        <div id="pairBox" class="hidden"><div class="code" id="pairCode"></div><div class="muted" id="pairLeft"></div></div>
+      </div>
+      <div class="card">
+        <h2>Verbundene Geräte</h2>
+        <div class="tablewrap"><table class="tbl" id="devTable"><thead><tr><th>Gerät</th><th>Profil</th><th>Zuletzt aktiv</th><th>Adresse</th><th></th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- ============ Sicherheit ============ -->
+    <section class="page" data-page="security">
+      <h1>Sicherheit</h1>
+      <div class="card">
+        <h2>Admin-Passwort ändern</h2>
+        <div class="row">
+          <div class="grow"><label for="newPw">Neues Passwort (mindestens 8 Zeichen)</label><input id="newPw" type="password" autocomplete="new-password" minlength="8"></div>
+          <button class="btn" id="pwBtn">Ändern</button>
+        </div>
+        <div class="status" id="pwMsg"></div>
+      </div>
+      <div class="card">
+        <h2>Altes gemeinsames App-Token</h2>
+        <p class="muted">Apps, die vor Version 0.4 gekoppelt wurden, nutzen noch ein gemeinsames Token. Neue Geräte bekommen ihren eigenen Schlüssel.
+          Wenn alle Geräte neu gekoppelt sind, sperrst du das alte Token unter <a href="#devices">Geräte</a>.</p>
+        <div class="row"><button class="btn small" id="showToken">Token anzeigen</button></div>
+        <p class="mono" id="tokenOut"></p>
+      </div>
+      <div class="card">
+        <h2>Fernzugriff</h2>
+        <p class="muted">Öffne Port 8787 <b>nicht</b> im Router. Für unterwegs nutzt du am besten <b>Tailscale</b> auf dem Server und auf dem Handy
+          und trägst in der App die Tailscale-Adresse als weiteren Server ein.</p>
+      </div>
+    </section>
+
+    <!-- ============ Dienste ============ -->
+    <section class="page" data-page="services" data-save>
+      <h1>Dienste</h1>
+      <div class="card">
+        <p class="muted">Adresse und API-Key deiner Dienste. Die Keys bleiben auf dem Server, Geräte sehen sie nie.
+          Nutze die IP des Servers, nicht <span class="mono">localhost</span>.</p>
+        <div id="services"></div>
+      </div>
+    </section>
+
+    <!-- ============ Bibliothek ============ -->
+    <section class="page" data-page="library" data-save>
+      <h1>Bibliothek</h1>
+      <div class="card">
+        <h2>Medienordner</h2>
+        <p class="muted">CINX findet die Ordner von Radarr und Sonarr selbst. Voraussetzung: Die Medien sind im Container unter
+          <span class="mono" id="mediaDirs">/media</span> eingebunden (nur lesend reicht).</p>
+        <button class="btn small" id="checkPaths">Ordner prüfen</button>
+        <div class="status" id="pathMsg"></div>
+        <div class="tablewrap"><table id="pathTable" class="tbl hidden"><thead><tr><th>Dienst</th><th>Pfad in Radarr/Sonarr</th><th>Gefunden unter</th></tr></thead><tbody></tbody></table></div>
+        <details style="margin-top:14px">
+          <summary class="muted" style="cursor:pointer">Manuelle Zuordnung (nur falls nötig)</summary>
+          <label for="pathMap">Eine Zeile pro Ordner: <span class="mono">Pfad in Radarr = Pfad im Container</span></label>
+          <textarea id="pathMap" rows="3" class="mono" placeholder="/movies = /media/filme"></textarea>
+          <div class="lock hidden" id="pathMapLock">Per Umgebungsvariable PATH_MAP festgelegt</div>
+          <div id="autoMap" class="muted" style="font-size:13px;margin-top:8px"></div>
+        </details>
+      </div>
+      <div class="card">
+        <h2>Zwischenspeicher</h2>
+        <p class="muted">Besetzung, Bewertungen (TVmaze, Radarr) und Datei-Infos werden ein paar Tage zwischengespeichert.
+          Leere den Speicher, wenn neue Infos sofort erscheinen sollen.</p>
+        <button class="btn small" id="clearCache">Zwischenspeicher leeren</button> <span class="status" id="cacheMsg"></span>
+      </div>
+    </section>
+
+    <!-- ============ Umwandlung ============ -->
+    <section class="page" data-page="transcode" data-save>
+      <h1>Umwandlung</h1>
+      <div class="card">
+        <p class="muted">Kann ein Gerät eine Datei nicht direkt abspielen, wandelt CINX sie live um. Mit Grafikchip (Intel Quick Sync, AMD) geht das schnell und sparsam.</p>
+        <p>Status: <b id="hwDetail">…</b> <button class="btn small" id="hwRetest" style="margin-left:8px">Neu prüfen</button></p>
+        <div class="row">
+          <div class="grow">
+            <label for="hwaccel">Grafikchip</label>
+            <select id="hwaccel">
+              <option value="auto">Automatisch erkennen (empfohlen)</option>
+              <option value="vaapi">VAAPI (Intel / AMD)</option>
+              <option value="qsv">Intel Quick Sync (QSV)</option>
+              <option value="none">Aus, nur CPU</option>
+            </select>
+          </div>
+          <div class="grow">
+            <label for="maxHeight">Höchste Qualität beim Umwandeln</label>
+            <select id="maxHeight">
+              <option value="720">720p</option><option value="1080">1080p (empfohlen)</option>
+              <option value="1440">1440p</option><option value="2160">4K</option>
+            </select>
+          </div>
+        </div>
+        <p class="muted" style="font-size:13px;margin-top:14px">Der Ton wird beim Umwandeln auf Stereo (AAC) gemischt, ohne Übersteuern.
+          Text-Untertitel (SRT, ASS, auch als Datei neben dem Film) funktionieren immer, Bild-Untertitel (PGS) nur bei Direktwiedergabe.</p>
+      </div>
+    </section>
+
+    <div class="savebar hidden" id="savebar">
+      <span class="status" id="saveMsg" style="align-self:center"></span>
+      <button class="btn accent" id="save">Speichern</button>
     </div>
-    <div class="status" id="pwMsg"></div>
-  </section>
-
-  <p class="muted" style="text-align:center;font-size:13px">Heimkino-Server <span id="version"></span> · ohne Konto, ohne Cloud, ohne Tracking</p>
-
-  <div class="savebar">
-    <span class="status" id="saveMsg" style="align-self:center"></span>
-    <button class="btn accent" id="save">Speichern</button>
-  </div>
+  </main>
 </div>
+
+<!-- profile editor -->
+<dialog id="userDlg" class="dlg">
+  <form method="dialog" id="userForm">
+    <h2 id="userDlgTitle">Profil</h2>
+    <div class="avatar big" id="userPreview"></div>
+    <label for="uName">Name</label>
+    <input id="uName" maxlength="30" required>
+    <label>Farbe</label>
+    <div class="swatches" id="uColors"></div>
+    <label for="uPin">PIN (4 Ziffern, leer = ohne PIN)</label>
+    <input id="uPin" inputmode="numeric" pattern="\d{4}" maxlength="4" placeholder="unverändert" autocomplete="off">
+    <label class="check" id="uPinOffRow"><input type="checkbox" id="uPinOff"> PIN entfernen</label>
+    <div id="uRights">
+      <label for="uAge">Inhalte</label>
+      <select id="uAge">
+        <option value="0">Alles (Erwachsene)</option>
+        <option value="16">Kinder & Jugend: bis FSK 16</option>
+        <option value="12">Kinder: bis FSK 12</option>
+        <option value="6">Kleine Kinder: bis FSK 6</option>
+      </select>
+      <label class="check"><input type="checkbox" id="uRequest"> Darf Filme/Serien anfragen und Downloads sehen</label>
+    </div>
+    <div class="status bad" id="userMsg"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px">
+      <button class="btn danger small" type="button" id="uDelete">Löschen</button>
+      <span style="flex:1"></span>
+      <button class="btn" value="cancel" formnovalidate>Abbrechen</button>
+      <button class="btn accent" id="uSave" value="save">Speichern</button>
+    </div>
+  </form>
+</dialog>
 
 <script src="/admin.js"></script>
 </body>

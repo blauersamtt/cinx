@@ -1,4 +1,4 @@
-// Heimkino server: a small private media server for the NAS.
+// CINX server: a small private media server for the NAS (formerly "Heimkino").
 // - reads the same media folders Radarr/Sonarr already manage (read-only)
 // - streams files unchanged (direct play) or transcodes live with ffmpeg (HLS for the app, fMP4 for browsers)
 // - proxies Radarr, Sonarr and SABnzbd so their API keys never leave the NAS
@@ -13,11 +13,19 @@ const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
+const os = require('os');
 
-const VERSION = '0.3.3';
+const VERSION = '0.4.0';
 const env = (k, d = '') => (process.env[k] ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
-const log = (...a) => console.log(new Date().toISOString(), ...a);
+// The last 500 log lines are also kept for the protocol view on /admin.
+const LOG = [];
+const log = (...a) => {
+  const line = `${new Date().toISOString()} ${a.join(' ')}`;
+  console.log(line);
+  LOG.push(line);
+  if (LOG.length > 500) LOG.shift();
+};
 const parseMap = (s) => (s || '').split(/[;\n]/).map((p) => p.split('=').map((x) => x.trim()))
   .filter((p) => p.length === 2 && p[0] && p[1]);
 
@@ -41,7 +49,7 @@ const SEG = 6; // seconds per HLS segment
 
 const ENV_KEYS = {
   token: 'HEIMKINO_TOKEN', radarrUrl: 'RADARR_URL', radarrKey: 'RADARR_KEY', sonarrUrl: 'SONARR_URL',
-  sonarrKey: 'SONARR_KEY', sabUrl: 'SAB_URL', sabKey: 'SAB_KEY', pathMap: 'PATH_MAP', hwaccel: 'HWACCEL', maxHeight: 'MAX_HEIGHT',
+  sonarrKey: 'SONARR_KEY', sabUrl: 'SAB_URL', sabKey: 'SAB_KEY', tmdbKey: 'TMDB_KEY', pathMap: 'PATH_MAP', hwaccel: 'HWACCEL', maxHeight: 'MAX_HEIGHT',
 };
 const LOCKED = new Set();
 const S = loadSettings();
@@ -49,8 +57,8 @@ const S = loadSettings();
 function loadSettings() {
   let s = {};
   try { s = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { /* first start */ }
-  const defaults = { token: '', radarrUrl: '', radarrKey: '', sonarrUrl: '', sonarrKey: '', sabUrl: '', sabKey: '',
-    pathMap: [], autoMap: [], hwaccel: 'auto', maxHeight: 1080, adminHash: '', secret: '' };
+  const defaults = { token: '', radarrUrl: '', radarrKey: '', sonarrUrl: '', sonarrKey: '', sabUrl: '', sabKey: '', tmdbKey: '',
+    pathMap: [], autoMap: [], hwaccel: 'auto', maxHeight: 1080, adminHash: '', secret: '', users: [], devices: [] };
   s = { ...defaults, ...s };
   for (const [k, name] of Object.entries(ENV_KEYS)) {
     const v = env(name);
@@ -64,6 +72,8 @@ function loadSettings() {
   }
   if (!s.token || s.token.length < 16) s.token = crypto.randomBytes(24).toString('hex');
   if (!s.secret) s.secret = crypto.randomBytes(32).toString('hex');
+  // The first profile is the owner: full rights, cannot be deleted.
+  if (!s.users.length) s.users.push({ id: crypto.randomBytes(6).toString('hex'), name: 'Ich', color: '#e5a00d', pinHash: '', owner: true, maxAge: 0, canRequest: true, created: Date.now() });
   const reset = path.join(BOOT.configDir, 'reset-password');
   if (fs.existsSync(reset)) {
     s.adminHash = '';
@@ -84,6 +94,7 @@ const has = {
   radarr: () => !!(S.radarrUrl && S.radarrKey),
   sonarr: () => !!(S.sonarrUrl && S.sonarrKey),
   sab: () => !!(S.sabUrl && S.sabKey),
+  tmdb: () => !!S.tmdbKey,
 };
 
 // ---------------------------------------------------------------- helpers
@@ -147,27 +158,164 @@ function makeCookie(role, days = 90) {
 }
 const clearCookie = `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
 
+const cookieVal = (req, name) => {
+  const raw = (req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith(`${name}=`));
+  return raw ? decodeURIComponent(raw.slice(name.length + 1)) : '';
+};
+
+/** Cookie subject: 'admin', 'user' (browser paired before 0.4) or 'd-<device id>'. */
 function cookieRole(req) {
-  const raw = (req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`));
+  const raw = cookieVal(req, COOKIE);
   if (!raw) return null;
-  const [role, exp, sig] = raw.slice(COOKIE.length + 1).split('.');
+  const [role, exp, sig] = raw.split('.');
   if (!role || !exp || !sig || Number(exp) < Date.now()) return null;
   if (!safeEqual(sig, sign(`${role}.${exp}`))) return null;
-  return role === 'admin' || role === 'user' ? role : null;
-}
-
-function bearerOk(req) {
-  const h = req.headers.authorization || '';
-  return h.startsWith('Bearer ') && safeEqual(h.slice(7).trim(), S.token);
-}
-
-/** Returns 'app', 'admin', 'user' or null. */
-function who(req) {
-  if (bearerOk(req)) return 'app';
-  const role = cookieRole(req);
-  if (role && !['GET', 'HEAD'].includes(req.method) && req.headers['x-heimkino'] !== '1') return null;
   return role;
 }
+
+// ---------------------------------------------------------------- devices and profiles
+// Every paired app or browser is a device with its own key; the admin can rename or remove it.
+// A device either belongs to one profile, or is shared (e.g. the TV) and asks "Wer schaut?".
+
+const newId = () => crypto.randomBytes(6).toString('hex');
+const tokenHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+const ipOf = (req) => String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+const ADMIN_DEVICE = { id: 'admin', name: 'Admin-Browser', kind: 'browser', userId: null, builtin: true };
+const LEGACY_APP = { id: 'legacy-app', name: 'Apps mit altem gemeinsamem Token', kind: 'app', userId: null, builtin: true, legacy: true };
+const LEGACY_WEB = { id: 'legacy-web', name: 'Browser von vor Version 0.4', kind: 'browser', userId: null, builtin: true, legacy: true };
+const owner = () => S.users.find((u) => u.owner) || S.users[0];
+const userById = (id) => S.users.find((u) => u.id === id) || null;
+const publicUser = (u) => u && ({ id: u.id, name: u.name, color: u.color, pin: !!u.pinHash, owner: !!u.owner,
+  kids: u.maxAge > 0, maxAge: u.maxAge || 0, canRequest: !!(u.owner || u.canRequest) });
+
+let devicesDirty = false;
+setInterval(() => { if (devicesDirty) { devicesDirty = false; try { saveSettings(); } catch { /* next time */ } } }, 300_000).unref();
+
+/** Returns { role: 'app'|'admin'|'user', device } or null. */
+function who(req) {
+  const h = req.headers.authorization || '';
+  let r = null;
+  if (h.startsWith('Bearer ')) {
+    const t = h.slice(7).trim();
+    if (safeEqual(t, S.token)) r = { role: 'app', device: LEGACY_APP };
+    else {
+      const hash = tokenHash(t);
+      const d = S.devices.find((x) => x.hash && safeEqual(x.hash, hash));
+      if (d) r = { role: 'app', device: d };
+    }
+  } else {
+    const c = cookieRole(req);
+    if (c && !['GET', 'HEAD'].includes(req.method) && req.headers['x-heimkino'] !== '1') return null;
+    if (c === 'admin') r = { role: 'admin', device: ADMIN_DEVICE };
+    else if (c === 'user' && !S.legacyWebOff) r = { role: 'user', device: LEGACY_WEB };
+    else if (c && c.startsWith('d-')) {
+      const d = S.devices.find((x) => x.id === c.slice(2) && x.kind === 'browser');
+      if (d) r = { role: 'user', device: d };
+    }
+  }
+  if (r) {
+    const d = r.device;
+    if (!d.lastSeen || Date.now() - d.lastSeen > 60_000) devicesDirty = devicesDirty || !d.builtin;
+    d.lastSeen = Date.now();
+    d.ip = ipOf(req);
+  }
+  return r;
+}
+
+/** The profile a request acts for, or null when a shared device still has to pick one. */
+function profileOf(req, device) {
+  if (device.userId) return userById(device.userId);
+  const raw = String(req.headers['x-profile'] || cookieVal(req, 'hk_profile') || '');
+  const [id, sig] = raw.split('.');
+  if (id && sig && safeEqual(sig, sign(`p.${id}`))) { const u = userById(id); if (u) return u; }
+  if (S.users.length === 1 || device.legacy || device.id === 'admin') return owner();
+  return null;
+}
+
+// Age ratings: German FSK numbers or US ratings (Radarr/Sonarr use the country set there).
+const US_AGE = { G: 0, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 6, 'TV-Y7-FV': 6, PG: 6, 'TV-PG': 6, 'PG-13': 12, 'TV-14': 12, R: 16, 'TV-MA': 16, 'NC-17': 18 };
+function ageOf(cert) {
+  const c = String(cert || '').toUpperCase().replace(/^FSK\s*/, '').trim();
+  if (/^\d+$/.test(c)) return Number(c);
+  return US_AGE[c] ?? 99; // unknown or unrated: hidden from kids profiles
+}
+const allowedFor = (user, cert) => !user || !(user.maxAge > 0) || ageOf(cert) <= user.maxAge;
+
+const ageCache = new Map();
+async function itemCert(kind, id) {
+  const key = `${kind}:${id}`;
+  const hit = ageCache.get(key);
+  if (hit && hit.until > Date.now()) return hit.cert;
+  let cert = '';
+  if (kind === 'movie') cert = (await arrJson('radarr', `/api/v3/movie/${id}`)).certification;
+  else {
+    const e = await arrJson('sonarr', `/api/v3/episode/${id}`);
+    cert = (await arrJson('sonarr', `/api/v3/series/${e.seriesId}`)).certification;
+  }
+  ageCache.set(key, { cert: cert || '', until: Date.now() + 600_000 });
+  return cert || '';
+}
+async function checkAllowed(user, kind, id) {
+  if (user && user.maxAge > 0 && !allowedFor(user, await itemCert(kind, id))) throw new HttpError(403, 'Für dieses Profil nicht freigegeben');
+}
+
+// ---------------------------------------------------------------- watch progress (per profile, on the server)
+
+const PROGRESS_FILE = path.join(BOOT.configDir, 'progress.json');
+let PROGRESS = {};
+try { PROGRESS = JSON.parse(fs.readFileSync(PROGRESS_FILE, 'utf8')); } catch { /* none yet */ }
+let progressTimer = null;
+function saveProgressSoon() {
+  if (progressTimer) return;
+  progressTimer = setTimeout(() => {
+    progressTimer = null;
+    const tmp = `${PROGRESS_FILE}.tmp`;
+    fsp.writeFile(tmp, JSON.stringify(PROGRESS)).then(() => fsp.rename(tmp, PROGRESS_FILE)).catch((e) => log(`Fortschritt speichern: ${e.message}`));
+  }, 5000);
+}
+const KEY_RE = /^(movie|episode):\d+$/;
+function setProgress(userId, key, v) {
+  if (!KEY_RE.test(key)) throw new HttpError(400, 'Ungültiger Schlüssel');
+  const all = (PROGRESS[userId] ||= {});
+  const pos = Math.max(0, Number(v.pos) || 0); const dur = Math.max(0, Number(v.dur) || 0);
+  let watched = v.watched === undefined ? (dur > 0 && pos >= dur * 0.92) : !!v.watched;
+  if (v.watched === undefined && all[key]?.watched && pos < 60) watched = true; // keep "gesehen" while just peeking in
+  all[key] = { pos: watched ? 0 : pos, dur: dur || all[key]?.dur || 0, watched, at: Number(v.at) || Date.now(),
+    title: String(v.title || all[key]?.title || '').slice(0, 200), series: String(v.series || all[key]?.series || '').slice(0, 200),
+    seriesId: Number(v.seriesId || all[key]?.seriesId) || undefined };
+  saveProgressSoon();
+  return all[key];
+}
+
+
+// ---------------------------------------------------------------- small JSON stores: watchlist (per profile), request log
+
+function jsonStore(name, empty) {
+  const file = path.join(BOOT.configDir, name);
+  let data = empty;
+  try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
+  let timer = null;
+  return {
+    get data() { return data; },
+    set data(v) { data = v; },
+    save() {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        const tmp = `${file}.tmp`;
+        fsp.writeFile(tmp, JSON.stringify(data)).then(() => fsp.rename(tmp, file)).catch((e) => log(`${name} speichern: ${e.message}`));
+      }, 2000);
+    },
+  };
+}
+const WATCHLIST = jsonStore('watchlist.json', {});
+const REQUESTS = jsonStore('requests.json', []);
+const WL_KEY = /^(movie|series):(tmdb|tvdb):\d+$/;
+const cleanItem = (b) => ({
+  kind: b.kind === 'series' ? 'series' : 'movie', title: String(b.title || '').slice(0, 200), year: Number(b.year) || null,
+  tmdbId: Number(b.tmdbId) || null, tvdbId: Number(b.tvdbId) || null,
+  poster: /^(https:\/\/image\.tmdb\.org\/|\/(radarr|sonarr)\/MediaCover\/|\/image\?u=)/.test(String(b.poster || '')) ? String(b.poster).slice(0, 500) : null,
+});
 
 async function hashPassword(pw) {
   const salt = crypto.randomBytes(16);
@@ -195,8 +343,8 @@ function brake(req) {
 
 // Pairing: the setup page shows a 6-digit code (10 minutes, single use, 5 tries).
 let pairing = null;
-function newPairing() {
-  pairing = { code: String(crypto.randomInt(0, 1_000_000)).padStart(6, '0'), until: Date.now() + 600_000, tries: 0 };
+function newPairing(userId = null) {
+  pairing = { code: String(crypto.randomInt(0, 1_000_000)).padStart(6, '0'), until: Date.now() + 600_000, tries: 0, userId };
   return pairing;
 }
 function usePairing(code) {
@@ -205,7 +353,16 @@ function usePairing(code) {
     if (++pairing.tries >= 5) pairing = null;
     throw new HttpError(401, 'Kopplungscode falsch');
   }
+  const used = pairing;
   pairing = null;
+  return used;
+}
+
+function browserName(req) {
+  const ua = String(req.headers['user-agent'] || '');
+  const b = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const o = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+  return o ? `${b} auf ${o}` : b;
 }
 
 // ---------------------------------------------------------------- hardware detection
@@ -467,8 +624,8 @@ function summary(info, lang = '') {
     title: s.tags?.title || '', default: s.disposition?.default === 1,
   }));
   const subs = info.streams.filter((s) => s.codec_type === 'subtitle').map((s, i) => ({
-    index: i, codec: s.codec_name, language: s.tags?.language || '', languageName: langName(s.tags?.language),
-    title: s.tags?.title || '', forced: s.disposition?.forced === 1,
+    id: `i${i}`, index: i, codec: s.codec_name, language: s.tags?.language || '', languageName: langName(s.tags?.language),
+    title: s.tags?.title || '', forced: s.disposition?.forced === 1, text: TEXT_SUBS.has(s.codec_name),
   }));
   return {
     duration: Number(info.format?.duration || 0),
@@ -483,6 +640,284 @@ async function audioChoice(url, kind, id) {
   if (url.searchParams.has('audio')) return Math.max(0, Number(url.searchParams.get('audio')) | 0);
   return summary(await probe(await mediaFile(kind, id)), url.searchParams.get('lang') || '').preferredAudio;
 }
+
+
+// ---------------------------------------------------------------- subtitles
+// Text subtitles (embedded or as a file next to the video, e.g. "Film.de.srt") are converted to WebVTT,
+// which every player understands. Picture subtitles (PGS/VobSub) only work when the device plays the file directly.
+
+const TEXT_SUBS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
+const SUB_EXT = new Set(['.srt', '.vtt', '.ass', '.ssa']);
+
+async function externalSubs(file) {
+  const dir = path.dirname(file);
+  const base = path.basename(file, path.extname(file));
+  let names = [];
+  try { names = await fsp.readdir(dir); } catch { return []; }
+  return names.filter((n) => n.startsWith(`${base}.`) && SUB_EXT.has(path.extname(n).toLowerCase())).sort().map((n, i) => {
+    const tags = n.slice(base.length + 1, -path.extname(n).length).toLowerCase().split('.');
+    const lang = tags.map(langCode).find(Boolean) || '';
+    return { id: `x${i}`, file: path.join(dir, n), codec: path.extname(n).slice(1).toLowerCase(), language: lang,
+      languageName: lang ? LANGS[lang][2] : 'Unbekannt', title: tags.includes('sdh') || tags.includes('hi') ? 'Hörgeschädigte' : 'Datei',
+      forced: tags.includes('forced'), text: true, external: true };
+  });
+}
+
+async function probeFull(kind, id, lang = '') {
+  const file = await mediaFile(kind, id);
+  const info = summary(await probe(file), lang);
+  info.subtitles.push(...(await externalSubs(file)).map(({ file: _f, ...x }) => x));
+  return info;
+}
+
+const subJobs = new Map();
+async function subtitleVtt(kind, id, subId) {
+  const file = await mediaFile(kind, id);
+  const st = await fsp.stat(file);
+  const out = path.join(BOOT.workDir, 'subs', `${crypto.createHash('sha1').update(`${file}|${st.mtimeMs}|${subId}`).digest('hex')}.vtt`);
+  if (fs.existsSync(out)) return out;
+  if (subJobs.has(out)) return subJobs.get(out);
+  const job = (async () => {
+    await fsp.mkdir(path.dirname(out), { recursive: true });
+    const tmp = `${out}.tmp.vtt`;
+    let args;
+    if (subId.startsWith('i')) {
+      const sub = summary(await probe(file)).subtitles.find((x) => x.id === subId);
+      if (!sub) throw new HttpError(404, 'Untertitel nicht gefunden');
+      if (!sub.text) throw new HttpError(415, 'Bild-Untertitel können nicht umgewandelt werden');
+      args = ['-y', '-i', file, '-map', `0:s:${sub.index}`, '-c:s', 'webvtt', '-f', 'webvtt', tmp];
+    } else {
+      const sub = (await externalSubs(file)).find((x) => x.id === subId);
+      if (!sub) throw new HttpError(404, 'Untertitel nicht gefunden');
+      // Old .srt files are often Windows-1252 instead of UTF-8.
+      const raw = await fsp.readFile(sub.file);
+      let utf8 = true;
+      try { new TextDecoder('utf-8', { fatal: true }).decode(raw); } catch { utf8 = false; }
+      args = ['-y', ...(utf8 ? [] : ['-sub_charenc', 'CP1252']), '-i', sub.file, '-c:s', 'webvtt', '-f', 'webvtt', tmp];
+    }
+    log(`Untertitel ${subId} für ${path.basename(file)} wird vorbereitet`);
+    const err = await runFfmpeg(args, 15 * 60_000);
+    if (err) throw new HttpError(500, `Untertitel fehlgeschlagen: ${err}`);
+    await fsp.rename(tmp, out);
+    return out;
+  })();
+  subJobs.set(out, job);
+  try { return await job; } finally { subJobs.delete(out); }
+}
+
+/** Moves every cue by -offset seconds (the browser's converted stream starts at 0 = offset). */
+function shiftVtt(text, offset) {
+  if (!offset) return text;
+  const fmt = (t) => {
+    const ms = Math.max(0, Math.round(t * 1000));
+    const h = Math.floor(ms / 3600000); const m = Math.floor(ms / 60000) % 60; const s2 = Math.floor(ms / 1000) % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s2).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
+  };
+  const sec = (x) => { const p = x.split(':').map(Number); return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1]; };
+  return text.replace(/((?:\d+:)?\d{2}:\d{2}\.\d{3}) --> ((?:\d+:)?\d{2}:\d{2}\.\d{3})/g,
+    (_, a, b) => `${fmt(sec(a) - offset)} --> ${fmt(sec(b) - offset)}`);
+}
+
+// ---------------------------------------------------------------- cast, crew and ratings
+// Movies: Radarr (TMDB data). Series and episodes: TVmaze (free, no key). Results are cached for days.
+
+const metaCache = new Map();
+function cached(key, ttl, fn) {
+  const hit = metaCache.get(key);
+  if (hit && hit.until > Date.now()) return hit.p;
+  const p = fn();
+  metaCache.set(key, { p, until: Date.now() + ttl });
+  p.catch(() => metaCache.set(key, { p, until: Date.now() + 300_000 })); // retry failures after 5 minutes
+  return p;
+}
+
+async function tvmaze(apiPath, hops = 0) {
+  const r = await request(`https://api.tvmaze.com${apiPath}`, { headers: { 'User-Agent': `CINX/${VERSION}`, Accept: 'application/json' } });
+  if ([301, 302].includes(r.status) && r.headers.location && hops < 2) {
+    return tvmaze(new URL(r.headers.location, 'https://api.tvmaze.com').pathname + new URL(r.headers.location, 'https://api.tvmaze.com').search, hops + 1);
+  }
+  if (r.status === 404) return null;
+  if (r.status === 429) throw new HttpError(503, 'TVmaze: zu viele Anfragen, gleich nochmal');
+  if (r.status >= 300) throw new HttpError(502, `TVmaze antwortet mit ${r.status}`);
+  return JSON.parse(r.body.toString('utf8'));
+}
+
+const person = (c, guest = false) => ({
+  name: c.person?.name || '', role: c.character?.name || '', photo: c.person?.image?.medium || '', voice: !!c.voice, guest,
+});
+
+function seriesMeta(seriesId) {
+  return cached(`series:${seriesId}`, 7 * 86400_000, async () => {
+    const s = await arrJson('sonarr', `/api/v3/series/${seriesId}`);
+    let show = s.tvdbId ? await tvmaze(`/lookup/shows?thetvdb=${s.tvdbId}`) : null;
+    if (!show && s.imdbId) show = await tvmaze(`/lookup/shows?imdb=${s.imdbId}`);
+    if (!show) return { source: '', cast: [], directors: [], writers: [], creators: [] };
+    const [cast, crew] = await Promise.all([tvmaze(`/shows/${show.id}/cast`), tvmaze(`/shows/${show.id}/crew`)]);
+    return {
+      source: 'TVmaze', tvmazeId: show.id, rating: show.rating?.average || null,
+      network: show.network?.name || show.webChannel?.name || '', status: show.status || '',
+      creators: (crew || []).filter((c) => c.type === 'Creator').map((c) => c.person.name),
+      directors: [], writers: [],
+      cast: (cast || []).slice(0, 30).map((c) => person(c)),
+    };
+  });
+}
+
+function episodeMeta(episodeId) {
+  return cached(`episode:${episodeId}`, 3 * 86400_000, async () => {
+    const e = await arrJson('sonarr', `/api/v3/episode/${episodeId}`);
+    const show = await seriesMeta(e.seriesId);
+    const empty = { source: show.source, rating: null, directors: [], writers: [], creators: show.creators || [], cast: show.cast || [] };
+    if (!show.tvmazeId) return empty;
+    const byNum = await tvmaze(`/shows/${show.tvmazeId}/episodebynumber?season=${e.seasonNumber}&number=${e.episodeNumber}`);
+    if (!byNum) return empty;
+    const full = await tvmaze(`/episodes/${byNum.id}?embed[]=guestcast&embed[]=guestcrew`);
+    const crew = full?._embedded?.guestcrew || [];
+    const names = (re) => [...new Set(crew.filter((c) => re.test(c.guestCrewType || '')).map((c) => c.person.name))];
+    const guests = (full?._embedded?.guestcast || []).map((c) => person(c, true));
+    const seen = new Set();
+    return {
+      ...empty, rating: full?.rating?.average || null,
+      directors: names(/director/i), writers: names(/writer|teleplay|story/i), image: full?.image?.original || full?.image?.medium || '',
+      cast: [...show.cast, ...guests].filter((c) => { const k = `${c.name}|${c.role}`; if (seen.has(k)) return false; seen.add(k); return true; }),
+    };
+  });
+}
+
+function movieMeta(movieId) {
+  return cached(`movie:${movieId}`, 3 * 86400_000, async () => {
+    let credits = [];
+    try { credits = await arrJson('radarr', `/api/v3/credit?movieId=${movieId}`); } catch { /* older Radarr */ }
+    const crew = (jobs) => [...new Set(credits.filter((c) => c.type === 'crew' && jobs.includes(c.job)).map((c) => c.personName))].slice(0, 4);
+    return {
+      source: 'TMDB', rating: null, creators: [],
+      directors: crew(['Director']), writers: crew(['Screenplay', 'Writer', 'Story', 'Novel', 'Author']),
+      cast: credits.filter((c) => c.type === 'cast').sort((a, b) => (a.order ?? 99) - (b.order ?? 99)).slice(0, 30).map((c) => {
+        const img = (c.images || []).find((i) => i.coverType === 'headshot');
+        return { name: c.personName, role: c.character || '', photo: img?.remoteUrl || '', voice: false, guest: false };
+      }),
+    };
+  });
+}
+
+// ---------------------------------------------------------------- discover (like Seerr, via TMDB)
+// Optional: with a free TMDB key the "Entdecken" page shows trending and popular titles. Search works without it
+// (Radarr/Sonarr look titles up themselves).
+
+async function tmdbGet(apiPath, params = {}, key = S.tmdbKey) {
+  if (!key) throw new HttpError(503, 'Kein TMDB-Schlüssel eingetragen');
+  const u = new URL(`https://api.themoviedb.org/3${apiPath}`);
+  const bearer = key.length > 60; // v4 read access token instead of a v3 key
+  if (!bearer) u.searchParams.set('api_key', key);
+  for (const [k, v] of Object.entries({ language: 'de-DE', ...params })) u.searchParams.set(k, v);
+  const r = await request(u.toString(), { headers: { Accept: 'application/json', 'User-Agent': `CINX/${VERSION}`, ...(bearer ? { Authorization: `Bearer ${key}` } : {}) }, timeout: 12000 });
+  if (r.status === 401) throw new HttpError(502, 'TMDB: Schlüssel ungültig');
+  if (r.status === 429) throw new HttpError(503, 'TMDB: zu viele Anfragen, gleich nochmal');
+  if (r.status >= 300) throw new HttpError(502, `TMDB antwortet mit ${r.status}`);
+  return JSON.parse(r.body.toString('utf8'));
+}
+
+async function testTmdb(key) {
+  if (!key) return { ok: false, message: 'Schlüssel fehlt' };
+  try { await tmdbGet('/configuration', {}, String(key).trim()); return { ok: true, message: 'TMDB verbunden' }; } catch (e) { return { ok: false, message: e.message }; }
+}
+
+function tmdbGenres() {
+  return cached('tmdb:genres', 7 * 86400_000, async () => {
+    const [m, t] = await Promise.all([tmdbGet('/genre/movie/list'), tmdbGet('/genre/tv/list')]);
+    return { movie: m.genres || [], tv: t.genres || [] };
+  });
+}
+function similarList(kind, id) {
+  return cached(`similar:${kind}:${id}`, 86400_000, async () => {
+    const j = await tmdbGet(`/${kind}/${id}/recommendations`);
+    return { results: (j.results || []).filter((x) => !x.adult).map((x) => tmdbItem(x, kind)).filter(Boolean) };
+  });
+}
+function genreList(kind, genre, page) {
+  return cached(`genre:${kind}:${genre}:${page}`, 3600_000, async () => {
+    const j = await tmdbGet(`/discover/${kind}`, { with_genres: String(genre), sort_by: 'popularity.desc', 'vote_count.gte': '50', page: String(page) });
+    return { page: j.page, pages: j.total_pages, results: (j.results || []).filter((x) => !x.adult).map((x) => tmdbItem(x, kind)).filter(Boolean) };
+  });
+}
+const DISCOVER = {
+  trending: ['/trending/all/week'], 'movie-popular': ['/movie/popular', 'movie'], 'movie-now': ['/movie/now_playing', 'movie', { region: 'CH' }],
+  'movie-upcoming': ['/movie/upcoming', 'movie', { region: 'CH' }], 'movie-top': ['/movie/top_rated', 'movie'],
+  'tv-popular': ['/tv/popular', 'tv'], 'tv-airing': ['/tv/on_the_air', 'tv'], 'tv-top': ['/tv/top_rated', 'tv'],
+};
+const IMG = (p, size) => (p ? `https://image.tmdb.org/t/p/${size}${p}` : null);
+function tmdbItem(x, kind) {
+  const k = kind || x.media_type;
+  if (k !== 'movie' && k !== 'tv') return null;
+  const date = x.release_date || x.first_air_date || '';
+  return { kind: k === 'tv' ? 'series' : 'movie', tmdbId: x.id, title: x.title || x.name || '', year: Number(date.slice(0, 4)) || null, date,
+    overview: x.overview || '', poster: IMG(x.poster_path, 'w342'), backdrop: IMG(x.backdrop_path, 'w1280'), rating: x.vote_average || 0, votes: x.vote_count || 0 };
+}
+function discoverList(name, page = 1) {
+  const d = DISCOVER[name];
+  if (!d) throw new HttpError(404, 'Unbekannte Liste');
+  return cached(`discover:${name}:${page}`, 3600_000, async () => {
+    const j = await tmdbGet(d[0], { page: String(page), ...(d[2] || {}) });
+    return { page: j.page, pages: j.total_pages, results: (j.results || []).filter((x) => !x.adult).map((x) => tmdbItem(x, d[1])).filter(Boolean) };
+  });
+}
+function tvdbOf(tmdbId) {
+  return cached(`tvdb:${tmdbId}`, 7 * 86400_000, async () => (await tmdbGet(`/tv/${tmdbId}/external_ids`)).tvdb_id || null);
+}
+
+// ---------------------------------------------------------------- now playing, history
+
+const playing = new Map();
+const HISTORY_FILE = path.join(BOOT.configDir, 'history.json');
+let HISTORY = [];
+try { HISTORY = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch { /* none yet */ }
+const titles = new Map();
+async function titleOf(kind, id) {
+  const key = `${kind}:${id}`;
+  if (titles.has(key)) return titles.get(key);
+  let t;
+  if (kind === 'movie') { const m = await arrJson('radarr', `/api/v3/movie/${id}`); t = { title: m.title, sub: m.year ? String(m.year) : '' }; }
+  else {
+    const e = await arrJson('sonarr', `/api/v3/episode/${id}`);
+    const s = await arrJson('sonarr', `/api/v3/series/${e.seriesId}`);
+    t = { title: s.title, sub: `S${e.seasonNumber}:F${e.episodeNumber} ${e.title || ''}`.trim(), seriesId: e.seriesId };
+  }
+  titles.set(key, t);
+  return t;
+}
+
+/** Called by every playback request; keeps one entry per device and title. */
+function track(req, kind, id, mode, extra = {}) {
+  const dev = req.ctx?.device || { id: '?', name: 'Unbekannt' };
+  const user = req.ctx?.user;
+  const key = `${dev.id}:${kind}:${id}`;
+  let e = playing.get(key);
+  if (!e) {
+    e = { key, kind, id: Number(id), device: dev.name, deviceId: dev.id, user: user?.name || '', ip: ipOf(req), started: Date.now(), title: '', sub: '' };
+    playing.set(key, e);
+    titleOf(kind, id).then((t) => Object.assign(e, t)).catch(() => {});
+    log(`Wiedergabe: ${user?.name || '?'} auf ${dev.name} (${kind} ${id}, ${mode})`);
+  }
+  Object.assign(e, { mode, seen: Date.now() }, extra);
+  return e;
+}
+
+function finishPlaying(e) {
+  playing.delete(e.key);
+  HISTORY.unshift({ kind: e.kind, id: e.id, title: e.title, sub: e.sub, user: e.user, device: e.device, mode: e.mode,
+    started: e.started, ended: e.seen, pos: Math.round(e.pos || 0), duration: Math.round(e.duration || 0) });
+  HISTORY = HISTORY.slice(0, 300);
+  fsp.writeFile(HISTORY_FILE, JSON.stringify(HISTORY)).catch(() => {});
+}
+setInterval(() => {
+  for (const e of playing.values()) {
+    if (e.live && !e.live()) e.live = null;
+    if (e.live) { e.seen = Date.now(); e.pos = e.base + (Date.now() - e.liveSince) / 1000; continue; }
+    if (Date.now() - e.seen > 60_000) finishPlaying(e);
+  }
+}, 10_000).unref();
+
+const modeLabel = (useHw) => (useHw ? `Umwandlung (${HW.mode === 'qsv' ? 'Quick Sync' : HW.mode.toUpperCase()})` : 'Umwandlung (CPU)');
 
 // ---------------------------------------------------------------- direct play
 
@@ -511,6 +946,11 @@ async function serveFile(req, res, file, type, cache = 'no-store') {
 }
 
 // ---------------------------------------------------------------- transcoding
+
+// Audio: downmix to stereo without clipping (loud 5.1 scenes otherwise distort) and fill gaps in the source's
+// audio timestamps with silence instead of letting the encoder drift (both sound "robotic" or crackly).
+const AUDIO_ARGS = ['-af', 'aresample=async=1:min_hard_comp=0.100:first_pts=0:ocl=stereo:rematrix_maxval=1.0',
+  '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '192k'];
 
 function hwArgs(useHw) {
   const h = `min(${S.maxHeight}\\,ih)`;
@@ -551,7 +991,7 @@ function startFfmpeg(s, segIndex) {
     '-map', '0:v:0', '-map', `0:a:${s.audio}?`, '-sn', '-dn',
     ...hw.video,
     '-force_key_frames', `expr:gte(t,n_forced*${SEG})`,
-    '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+    ...AUDIO_ARGS,
     '-output_ts_offset', String(startSec), '-muxdelay', '0',
     '-f', 'hls', '-hls_time', String(SEG), '-hls_list_size', '0', '-hls_playlist_type', 'event',
     '-start_number', String(segIndex), '-hls_flags', 'temp_file',
@@ -671,7 +1111,7 @@ function webStream(req, res, file, t, audio) {
     const hw = hwArgs(useHw);
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...hw.input,
       '-ss', String(t), '-i', file, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn',
-      ...hw.video, '-g', '48', '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+      ...hw.video, '-g', '48', ...AUDIO_ARGS,
       '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'];
     const proc = spawn(BOOT.ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let started = false; let errText = '';
@@ -750,12 +1190,12 @@ function sabProxy(req, res, rest) {
 }
 
 // Remote artwork (search results) is fetched by the server, so devices never talk to TMDB/TVDB.
-const IMAGE_HOSTS = new Set(['image.tmdb.org', 'artworks.thetvdb.com', 'thetvdb.com', 'assets.fanart.tv']);
+const IMAGE_HOSTS = new Set(['image.tmdb.org', 'artworks.thetvdb.com', 'thetvdb.com', 'assets.fanart.tv', 'static.tvmaze.com']);
 async function remoteImage(u, res) {
   let url;
   try { url = new URL(u); } catch { throw new HttpError(400, 'Ungültige Bildadresse'); }
   if (url.protocol !== 'https:' || !IMAGE_HOSTS.has(url.hostname)) throw new HttpError(400, 'Bildquelle nicht erlaubt');
-  const r = await request(url.toString(), { headers: { 'User-Agent': 'heimkino' } });
+  const r = await request(url.toString(), { headers: { 'User-Agent': `CINX/${VERSION}` } });
   if (r.status !== 200) throw new HttpError(502, 'Bild nicht verfügbar');
   res.writeHead(200, { 'Content-Type': r.headers['content-type'] || 'image/jpeg', 'Cache-Control': 'private, max-age=604800' });
   res.end(r.body);
@@ -783,10 +1223,83 @@ async function serveStatic(res, name) {
 
 // ---------------------------------------------------------------- admin API
 
+const COLORS = ['#e5a00d', '#ff5a1f', '#e94f87', '#8b5cf6', '#3b82f6', '#14b8a6', '#22c55e', '#94a3b8'];
+async function applyUser(u, b) {
+  if (b.name !== undefined) {
+    const name = String(b.name).trim().slice(0, 30);
+    if (!name) throw new HttpError(400, 'Name fehlt');
+    if (S.users.some((x) => x !== u && x.name.toLowerCase() === name.toLowerCase())) throw new HttpError(409, 'Diesen Namen gibt es schon');
+    u.name = name;
+  }
+  if (!u.name) throw new HttpError(400, 'Name fehlt');
+  if (b.color !== undefined && /^#[0-9a-f]{6}$/i.test(b.color)) u.color = b.color;
+  if (!u.color) u.color = COLORS[S.users.length % COLORS.length];
+  if (b.pin !== undefined) {
+    const pin = String(b.pin || '');
+    if (pin && !/^\d{4}$/.test(pin)) throw new HttpError(400, 'Die PIN hat 4 Ziffern');
+    u.pinHash = pin ? await hashPassword(pin) : '';
+  }
+  if (!u.owner) {
+    if (b.maxAge !== undefined) u.maxAge = [0, 6, 12, 16].includes(Number(b.maxAge)) ? Number(b.maxAge) : 0;
+    if (b.canRequest !== undefined) u.canRequest = !!b.canRequest;
+  }
+}
+function usersView() {
+  return S.users.map((u) => {
+    const prog = Object.values(PROGRESS[u.id] || {});
+    const last = prog.sort((a, b) => (b.at || 0) - (a.at || 0))[0];
+    return { ...publicUser(u), created: u.created, devices: S.devices.filter((d) => d.userId === u.id).length,
+      watched: prog.filter((x) => x.watched).length, lastActivity: last ? { title: last.series ? `${last.series} · ${last.title}` : last.title, at: last.at } : null };
+  });
+}
+function devicesView() {
+  const list = S.devices.map(({ hash, ...d }) => ({ ...d, user: d.userId ? userById(d.userId)?.name || '' : '' }));
+  for (const b of [LEGACY_APP, LEGACY_WEB]) if (b.lastSeen) list.push({ ...b, user: '' });
+  return list.sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
+}
+
+let libStats = null;
+async function library() {
+  if (libStats && libStats.until > Date.now()) return libStats.data;
+  const data = { movies: null, series: null, disks: [] };
+  if (has.radarr()) {
+    try {
+      const ms = await arrJson('radarr', '/api/v3/movie');
+      data.movies = { total: ms.length, available: ms.filter((m) => m.hasFile).length, size: ms.reduce((a, m) => a + (m.sizeOnDisk || 0), 0) };
+    } catch (e) { data.moviesError = e.message; }
+    try { data.disks = (await arrJson('radarr', '/api/v3/diskspace')).map((d) => ({ path: d.path, free: d.freeSpace, total: d.totalSpace })); } catch { /* optional */ }
+  }
+  if (has.sonarr()) {
+    try {
+      const ss = await arrJson('sonarr', '/api/v3/series');
+      data.series = { total: ss.length, episodes: ss.reduce((a, s) => a + (s.statistics?.episodeFileCount || 0), 0),
+        size: ss.reduce((a, s) => a + (s.statistics?.sizeOnDisk || 0), 0) };
+    } catch (e) { data.seriesError = e.message; }
+    if (!data.disks.length) {
+      try { data.disks = (await arrJson('sonarr', '/api/v3/diskspace')).map((d) => ({ path: d.path, free: d.freeSpace, total: d.totalSpace })); } catch { /* optional */ }
+    }
+  }
+  libStats = { data, until: Date.now() + 300_000 };
+  return data;
+}
+
+async function statusView() {
+  let work = null;
+  try { const st = await fsp.statfs(BOOT.workDir); work = { free: st.bavail * st.bsize, total: st.blocks * st.bsize }; } catch { /* older node */ }
+  return {
+    version: VERSION, started: Date.now() - process.uptime() * 1000, hw: HW, maxHeight: S.maxHeight,
+    cpu: { cores: os.cpus().length, model: os.cpus()[0]?.model || '', load: os.loadavg() },
+    mem: { total: os.totalmem(), free: os.freemem(), server: process.memoryUsage().rss },
+    work, transcodes: [...sessions.values()].filter((s) => s.proc).length, playing: playing.size,
+    users: S.users.length, devices: S.devices.length, library: await library(),
+    services: { radarr: has.radarr(), sonarr: has.sonarr(), sab: has.sab() },
+  };
+}
+
 function settingsView() {
   return {
     version: VERSION,
-    radarrUrl: S.radarrUrl, radarrKey: !!S.radarrKey, sonarrUrl: S.sonarrUrl, sonarrKey: !!S.sonarrKey, sabUrl: S.sabUrl, sabKey: !!S.sabKey,
+    radarrUrl: S.radarrUrl, radarrKey: !!S.radarrKey, sonarrUrl: S.sonarrUrl, sonarrKey: !!S.sonarrKey, sabUrl: S.sabUrl, sabKey: !!S.sabKey, tmdbKey: !!S.tmdbKey,
     pathMap: S.pathMap, autoMap: S.autoMap, mediaDirs: BOOT.mediaDirs,
     hwaccel: S.hwaccel, maxHeight: S.maxHeight, hw: HW, locked: [...LOCKED],
   };
@@ -802,6 +1315,9 @@ async function admin(req, res, p) {
       if (b[`${svc}Key`]) set(`${svc}Key`, String(b[`${svc}Key`]).trim());
       if (!S[`${svc}Url`] && !LOCKED.has(`${svc}Key`)) S[`${svc}Key`] = '';
     }
+    if (b.tmdbKey) set('tmdbKey', String(b.tmdbKey).trim());
+    if (b.tmdbClear) set('tmdbKey', '');
+    if (b.tmdbKey || b.tmdbClear) metaCache.clear();
     if (b.pathMap !== undefined) set('pathMap', Array.isArray(b.pathMap) ? b.pathMap : parseMap(String(b.pathMap)));
     const hwBefore = S.hwaccel;
     if (['auto', 'vaapi', 'qsv', 'none'].includes(b.hwaccel)) set('hwaccel', b.hwaccel);
@@ -814,13 +1330,90 @@ async function admin(req, res, p) {
   }
   if (p === '/admin/api/test' && req.method === 'POST') {
     const b = await readJson(req);
+    if (b.kind === 'tmdb') return send(res, 200, await testTmdb(b.key || S.tmdbKey));
     if (!['radarr', 'sonarr', 'sab'].includes(b.kind)) throw new HttpError(400, 'Unbekannter Dienst');
     const savedKey = S[`${b.kind}Key`];
     return send(res, 200, await testService(b.kind, b.url, b.key || savedKey));
   }
   if (p === '/admin/api/paths') return send(res, 200, await pathReport());
   if (p === '/admin/api/hw' && req.method === 'POST') { await detectHw(); return send(res, 200, HW); }
-  if (p === '/admin/api/pair' && req.method === 'POST') { const x = newPairing(); return send(res, 200, { code: x.code, until: x.until }); }
+  if (p === '/admin/api/pair' && req.method === 'POST') {
+    const b = await readJson(req);
+    const x = newPairing(b.userId && userById(b.userId) ? b.userId : null);
+    return send(res, 200, { code: x.code, until: x.until, userId: x.userId });
+  }
+  if (p === '/admin/api/status') return send(res, 200, await statusView());
+  if (p === '/admin/api/playing' && req.method === 'GET') {
+    return send(res, 200, [...playing.values()].map(({ live, stop, ...e }) => ({ ...e, live: !!live, canStop: !!stop })));
+  }
+  let am;
+  if ((am = /^\/admin\/api\/playing\/(.+)$/.exec(p)) && req.method === 'DELETE') {
+    const e = playing.get(decodeURIComponent(am[1]));
+    if (e?.stop) { await e.stop(); log(`Wiedergabe beendet vom Admin: ${e.title} auf ${e.device}`); }
+    if (e) finishPlaying(e);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/admin/api/history') return send(res, 200, HISTORY);
+  if (p === '/admin/api/log') return send(res, 200, LOG);
+  if (p === '/admin/api/cache/clear' && req.method === 'POST') {
+    metaCache.clear(); probeCache.clear(); fileCache.clear(); ageCache.clear(); titles.clear(); libStats = null;
+    log('Zwischenspeicher geleert');
+    return send(res, 200, { ok: true });
+  }
+  // ---- profiles
+  if (p === '/admin/api/users' && req.method === 'GET') return send(res, 200, usersView());
+  if (p === '/admin/api/users' && req.method === 'POST') {
+    const b = await readJson(req);
+    const u = { id: newId(), name: '', color: '', pinHash: '', owner: false, maxAge: 0, canRequest: false, created: Date.now() };
+    await applyUser(u, b);
+    S.users.push(u);
+    saveSettings();
+    log(`Profil angelegt: ${u.name}`);
+    return send(res, 200, usersView());
+  }
+  if ((am = /^\/admin\/api\/users\/([a-f0-9]+)$/.exec(p))) {
+    const u = userById(am[1]);
+    if (!u) throw new HttpError(404, 'Profil nicht gefunden');
+    if (req.method === 'DELETE') {
+      if (u.owner) throw new HttpError(409, 'Das Hauptprofil kann nicht gelöscht werden');
+      S.users = S.users.filter((x) => x !== u);
+      S.devices = S.devices.filter((d) => d.userId !== u.id); // its own devices lose access
+      delete PROGRESS[u.id]; saveProgressSoon();
+      delete WATCHLIST.data[u.id]; WATCHLIST.save();
+      saveSettings();
+      log(`Profil gelöscht: ${u.name}`);
+      return send(res, 200, usersView());
+    }
+    if (req.method === 'POST') { await applyUser(u, await readJson(req)); saveSettings(); return send(res, 200, usersView()); }
+  }
+  // ---- devices
+  if (p === '/admin/api/devices' && req.method === 'GET') return send(res, 200, devicesView());
+  if ((am = /^\/admin\/api\/devices\/([a-z0-9-]+)$/.exec(p))) {
+    if (am[1] === 'legacy-app' && req.method === 'DELETE') {
+      if (LOCKED.has('token')) throw new HttpError(409, 'Token ist per HEIMKINO_TOKEN festgelegt');
+      S.token = crypto.randomBytes(24).toString('hex'); saveSettings();
+      log('Altes gemeinsames App-Token gesperrt');
+      return send(res, 200, devicesView());
+    }
+    if (am[1] === 'legacy-web' && req.method === 'DELETE') {
+      S.legacyWebOff = true; saveSettings();
+      return send(res, 200, devicesView());
+    }
+    const d = S.devices.find((x) => x.id === am[1]);
+    if (!d) throw new HttpError(404, 'Gerät nicht gefunden');
+    if (req.method === 'DELETE') {
+      S.devices = S.devices.filter((x) => x !== d); saveSettings();
+      log(`Gerät entfernt: ${d.name}`);
+      return send(res, 200, devicesView());
+    }
+    if (req.method === 'POST') {
+      const b = await readJson(req);
+      if (b.name !== undefined) d.name = String(b.name).trim().slice(0, 60) || d.name;
+      if (b.userId !== undefined) d.userId = b.userId && userById(b.userId) ? b.userId : null;
+      saveSettings();
+      return send(res, 200, devicesView());
+    }
+  }
   if (p === '/admin/api/token' && req.method === 'GET') return send(res, 200, { token: S.token });
   if (p === '/admin/api/token/renew' && req.method === 'POST') {
     if (LOCKED.has('token')) throw new HttpError(409, 'Token ist per HEIMKINO_TOKEN festgelegt');
@@ -851,7 +1444,7 @@ async function handle(req, res) {
 
   // ---- public: session state, first-run setup, login, pairing
   if (p === '/api/session') {
-    return send(res, 200, { version: VERSION, setupNeeded: !S.adminHash, role: who(req) });
+    return send(res, 200, { version: VERSION, setupNeeded: !S.adminHash, role: who(req)?.role || null });
   }
   if (p === '/api/setup' && req.method === 'POST') {
     if (S.adminHash) throw new HttpError(409, 'Schon eingerichtet');
@@ -872,14 +1465,97 @@ async function handle(req, res) {
   if (p === '/api/pair' && req.method === 'POST') {
     brake(req);
     const b = await readJson(req);
-    usePairing(b.code);
-    log(`Gerät gekoppelt (${b.web ? 'Browser' : 'App'})`);
-    if (b.web) return send(res, 200, { role: 'user' }, undefined, { 'Set-Cookie': makeCookie('user', 365) });
-    return send(res, 200, { token: S.token });
+    const pr = usePairing(b.code);
+    const d = { id: newId(), name: String(b.name || '').trim().slice(0, 60) || (b.web ? browserName(req) : 'Android-App'),
+      kind: b.web ? 'browser' : 'app', userId: pr.userId && userById(pr.userId) ? pr.userId : null,
+      created: Date.now(), lastSeen: Date.now(), ip: ipOf(req) };
+    let token = null;
+    if (!b.web) { token = crypto.randomBytes(24).toString('hex'); d.hash = tokenHash(token); }
+    S.devices.push(d);
+    saveSettings();
+    log(`Gerät gekoppelt: ${d.name}${d.userId ? ` (Profil ${userById(d.userId).name})` : ''}`);
+    if (b.web) return send(res, 200, { role: 'user' }, undefined, { 'Set-Cookie': makeCookie(`d-${d.id}`, 365) });
+    return send(res, 200, { token });
   }
 
-  const role = who(req);
-  if (!role) return send(res, 401, { error: 'Nicht angemeldet oder Token falsch' });
+  const auth = who(req);
+  if (!auth) return send(res, 401, { error: 'Nicht angemeldet oder Token falsch' });
+  const role = auth.role;
+  const device = auth.device;
+  const user = profileOf(req, device);
+  req.ctx = { device, user };
+
+  // ---- profiles ("Wer schaut?")
+  if (p === '/api/profiles' && req.method === 'GET') {
+    const shared = !device.userId;
+    return send(res, 200, { required: !user, current: publicUser(user), shared, device: { id: device.id, name: device.name },
+      profiles: shared ? S.users.map(publicUser) : [publicUser(user)] });
+  }
+  if (p === '/api/profile' && req.method === 'POST') {
+    const b = await readJson(req);
+    if (device.userId) throw new HttpError(409, 'Dieses Gerät gehört fest zu einem Profil');
+    if (!b.id) return send(res, 200, { ok: true }, undefined, { 'Set-Cookie': 'hk_profile=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+    const u = userById(b.id);
+    if (!u) throw new HttpError(404, 'Profil nicht gefunden');
+    if (u.pinHash) {
+      brake(req);
+      if (!(await checkPassword(String(b.pin || ''), u.pinHash))) throw new HttpError(401, 'PIN falsch');
+    }
+    const key = `${u.id}.${sign(`p.${u.id}`)}`;
+    return send(res, 200, { profile: key, user: publicUser(u) }, undefined,
+      { 'Set-Cookie': `hk_profile=${key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${365 * 86400}` });
+  }
+
+  // Everything that shows or plays content needs a profile (images do not).
+  const needsUser = /^\/(api\/progress|api\/watchlist|api\/requests|api\/info|stream|webstream|hls|probe|subs|meta|sab|discover)(\/|$)/.test(p)
+    || (/^\/(radarr|sonarr)\//.test(p) && !/^\/(radarr|sonarr)\/(MediaCover|api\/v3\/mediacover)\//i.test(p));
+  if (needsUser && !user) return send(res, 428, { error: 'Bitte Profil wählen', profileRequired: true });
+  const mayRequest = !!(user && (user.owner || user.canRequest));
+  if (/^\/(sab|discover)(\/|$)/.test(p) && !mayRequest) throw new HttpError(403, 'Für dieses Profil nicht erlaubt');
+  if (/^\/(radarr|sonarr)\//.test(p) && !['GET', 'HEAD'].includes(req.method) && !mayRequest) throw new HttpError(403, 'Anfragen sind für dieses Profil nicht erlaubt');
+
+  // ---- watch progress
+  if (p === '/api/progress' && req.method === 'GET') return send(res, 200, PROGRESS[user.id] || {});
+  if (p === '/api/progress' && req.method === 'POST') {
+    const b = await readJson(req, 512 * 1024);
+    // {key, pos, dur, watched?} or {items: {key: {...}}} (one-time upload of what a device stored locally)
+    if (b.items && typeof b.items === 'object') {
+      const all = (PROGRESS[user.id] ||= {});
+      for (const [k, v] of Object.entries(b.items).slice(0, 5000)) {
+        if (KEY_RE.test(k) && (!all[k] || (Number(v.at) || 0) > (all[k].at || 0))) setProgress(user.id, k, v);
+      }
+      return send(res, 200, PROGRESS[user.id]);
+    }
+    return send(res, 200, setProgress(user.id, String(b.key || ''), b));
+  }
+
+  // ---- watchlist ("Merkliste") per profile
+  if (p === '/api/watchlist' && req.method === 'GET') {
+    return send(res, 200, Object.entries(WATCHLIST.data[user.id] || {}).map(([key, v]) => ({ key, ...v })).sort((a, b) => b.at - a.at));
+  }
+  if (p === '/api/watchlist' && req.method === 'POST') {
+    const b = await readJson(req);
+    const key = String(b.key || '');
+    if (!WL_KEY.test(key)) throw new HttpError(400, 'Ungültiger Schlüssel');
+    const mine = (WATCHLIST.data[user.id] ||= {});
+    if (b.remove) delete mine[key];
+    else mine[key] = { ...cleanItem(b), at: Date.now() };
+    WATCHLIST.save();
+    return send(res, 200, { ok: true });
+  }
+  // ---- request log ("Letzte Anfragen"): the apps add a line after Radarr/Sonarr accepted a title
+  if (p === '/api/requests' && req.method === 'GET') {
+    return send(res, 200, REQUESTS.data.slice(-60).reverse().map((x) => ({ ...x, user: publicUser(userById(x.userId)) || { name: 'Gelöschtes Profil' } })));
+  }
+  if (p === '/api/requests' && req.method === 'POST') {
+    if (!mayRequest) throw new HttpError(403, 'Anfragen sind für dieses Profil nicht erlaubt');
+    const it = { ...cleanItem(await readJson(req)), userId: user.id, device: device.name, at: Date.now() };
+    REQUESTS.data.push(it);
+    if (REQUESTS.data.length > 500) REQUESTS.data.splice(0, REQUESTS.data.length - 500);
+    REQUESTS.save();
+    log(`Anfrage: ${it.title}${it.year ? ` (${it.year})` : ''} von ${user.name}`);
+    return send(res, 200, { ok: true });
+  }
 
   if (p.startsWith('/admin/api/')) {
     if (role !== 'admin') return send(res, 403, { error: 'Nur mit Admin-Passwort' });
@@ -888,23 +1564,84 @@ async function handle(req, res) {
 
   if (p === '/api/info') {
     return send(res, 200, {
-      version: VERSION, radarr: has.radarr(), sonarr: has.sonarr(), sab: has.sab(), hwaccel: HW.mode, maxHeight: S.maxHeight,
+      version: VERSION, radarr: has.radarr(), sonarr: has.sonarr(), sab: has.sab() && mayRequest, tmdb: has.tmdb() && mayRequest, hwaccel: HW.mode, maxHeight: S.maxHeight,
+      user: publicUser(user), device: { id: device.id, name: device.name }, shared: !device.userId, profiles: S.users.length,
     });
   }
-  if ((m = /^\/radarr(\/.*)$/.exec(p))) return arrProxy(req, res, 'radarr', m[1] + url.search);
-  if ((m = /^\/sonarr(\/.*)$/.exec(p))) return arrProxy(req, res, 'sonarr', m[1] + url.search);
+  if ((m = /^\/(radarr|sonarr)(\/.*)$/.exec(p))) {
+    // Kids profiles: titles above the age limit are left out of every list and cannot be opened.
+    if (user?.maxAge > 0 && req.method === 'GET') {
+      const svc = m[1];
+      const lst = /^\/api\/v3\/(movie|series)(\/\d+)?$/.exec(m[2]);
+      if (lst) {
+        const data = await arrJson(svc, m[2] + url.search);
+        if (Array.isArray(data)) return send(res, 200, data.filter((x) => allowedFor(user, x.certification)));
+        if (!allowedFor(user, data.certification)) throw new HttpError(403, 'Für dieses Profil nicht freigegeben');
+        return send(res, 200, data);
+      }
+      if (m[2] === '/api/v3/episode' && url.searchParams.get('seriesId')) {
+        const sr = await arrJson('sonarr', `/api/v3/series/${Number(url.searchParams.get('seriesId'))}`);
+        if (!allowedFor(user, sr.certification)) throw new HttpError(403, 'Für dieses Profil nicht freigegeben');
+      }
+    }
+    return arrProxy(req, res, m[1], m[2] + url.search);
+  }
   if ((m = /^\/sab(\/.*)$/.exec(p))) return sabProxy(req, res, m[1] + url.search);
   if (p === '/image') return remoteImage(url.searchParams.get('u') || '', res);
 
+  if ((m = /^\/discover\/([a-z-]+)$/.exec(p))) return send(res, 200, await discoverList(m[1], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1))));
+  if ((m = /^\/discover\/tv\/(\d+)\/tvdb$/.exec(p))) return send(res, 200, { tvdbId: await tvdbOf(m[1]) });
+  if (p === '/discover/genres') return send(res, 200, await tmdbGenres());
+  if ((m = /^\/discover\/similar\/(movie|tv)\/(\d+)$/.exec(p))) return send(res, 200, await similarList(m[1], m[2]));
+  if ((m = /^\/discover\/genre\/(movie|tv)\/(\d+)$/.exec(p))) return send(res, 200, await genreList(m[1], m[2], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1))));
+  if ((m = /^\/meta\/(movie|series|episode)\/(\d+)$/.exec(p))) {
+    const kind = m[1] === 'series' ? 'series' : m[1];
+    if (kind === 'series') {
+      const sr = await arrJson('sonarr', `/api/v3/series/${m[2]}`);
+      if (!allowedFor(user, sr.certification)) throw new HttpError(403, 'Für dieses Profil nicht freigegeben');
+    } else await checkAllowed(user, kind, m[2]);
+    const fn = { movie: movieMeta, series: seriesMeta, episode: episodeMeta }[kind];
+    try { return send(res, 200, await fn(m[2])); } catch (e) {
+      log(`Infos ${kind} ${m[2]}: ${e.message}`);
+      return send(res, 200, { source: '', rating: null, cast: [], directors: [], writers: [], creators: [], error: e.message });
+    }
+  }
   if ((m = /^\/probe\/(movie|episode)\/(\d+)$/.exec(p))) {
-    return send(res, 200, summary(await probe(await mediaFile(m[1], m[2])), url.searchParams.get('lang') || ''));
+    await checkAllowed(user, m[1], m[2]);
+    return send(res, 200, await probeFull(m[1], m[2], url.searchParams.get('lang') || ''));
+  }
+  if ((m = /^\/subs\/(movie|episode)\/(\d+)\/([ix]\d+)\.vtt$/.exec(p))) {
+    await checkAllowed(user, m[1], m[2]);
+    const out = await subtitleVtt(m[1], m[2], m[3]);
+    const text = shiftVtt(await fsp.readFile(out, 'utf8'), Math.max(0, Number(url.searchParams.get('offset')) || 0));
+    return send(res, 200, text, 'text/vtt; charset=utf-8');
   }
   if ((m = /^\/stream\/(movie|episode)\/(\d+)$/.exec(p))) {
-    return serveFile(req, res, await mediaFile(m[1], m[2]));
+    await checkAllowed(user, m[1], m[2]);
+    const file = await mediaFile(m[1], m[2]);
+    const r = /^bytes=(\d+)-/.exec(req.headers.range || '');
+    const e = track(req, m[1], m[2], 'Direkt');
+    if (r) {
+      // Position from the byte offset: good enough for the overview.
+      Promise.all([fsp.stat(file), probe(file)]).then(([st, info]) => {
+        const dur = Number(info.format?.duration || 0);
+        e.duration = dur;
+        if (Number(r[1]) > 2_000_000) e.pos = (Number(r[1]) / st.size) * dur;
+      }).catch(() => {});
+    }
+    return serveFile(req, res, file);
   }
   if ((m = /^\/webstream\/(movie|episode)\/(\d+)$/.exec(p))) {
+    await checkAllowed(user, m[1], m[2]);
     const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
-    return webStream(req, res, await mediaFile(m[1], m[2]), t, await audioChoice(url, m[1], m[2]));
+    const file = await mediaFile(m[1], m[2]);
+    const e = track(req, m[1], m[2], modeLabel(HW.mode !== 'none'), { base: t, liveSince: Date.now(), pos: t });
+    let open = true;
+    res.on('close', () => { open = false; });
+    e.live = () => open;
+    e.stop = () => res.destroy();
+    probe(file).then((info) => { e.duration = Number(info.format?.duration || 0); }).catch(() => {});
+    return webStream(req, res, file, t, await audioChoice(url, m[1], m[2]));
   }
   if ((m = /^\/thumb\/(movie|episode)\/(\d+)$/.exec(p))) {
     return thumbnail(m[1], m[2], url.searchParams.get('w'), res);
@@ -913,8 +1650,13 @@ async function handle(req, res) {
     // Segment URLs carry ?audio= from the playlist, so the track stays the same even if the session restarts.
     const running = sessions.get(m[3]);
     const audio = m[4] !== 'main.m3u8' && running && !url.searchParams.has('audio') ? running.audio : await audioChoice(url, m[1], m[2]);
+    await checkAllowed(user, m[1], m[2]);
     const s = await getSession(m[3], m[1], m[2], audio);
+    const sid = m[3];
+    const e = track(req, m[1], m[2], modeLabel(s.useHw), { duration: s.info.duration, audio: s.audio });
+    e.stop = () => stopSession(sid);
     if (m[4] === 'main.m3u8') return send(res, 200, playlist(s), 'application/vnd.apple.mpegurl');
+    e.pos = Number(m[5]) * SEG;
     return segment(s, Number(m[5]), res);
   }
   if ((m = /^\/hls\/([a-zA-Z0-9-]+)$/.exec(p)) && req.method === 'DELETE') {
@@ -946,7 +1688,7 @@ server.listen(BOOT.port, async () => {
   for (const name of fs.readdirSync(BOOT.workDir)) {
     try { fs.rmSync(path.join(BOOT.workDir, name), { recursive: true, force: true }); } catch (e) { log(`Aufräumen: ${e.message}`); }
   }
-  log(`Heimkino-Server ${VERSION} auf Port ${BOOT.port}`);
+  log(`CINX-Server ${VERSION} auf Port ${BOOT.port}`);
   if (!S.adminHash) log(`Erster Start: Einrichtung im Browser unter http://<server-ip>:${BOOT.port}/admin`);
   await detectHw();
   log(`Umwandlung: ${HW.detail}`);

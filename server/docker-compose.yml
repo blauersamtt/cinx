@@ -1,4 +1,4 @@
-# Heimkino-Server
+# CINX-Server (interne Namen wie "heimkino" bleiben, damit bestehende Installationen weiterlaufen)
 # Start:   docker compose up -d
 # Danach:  im Browser http://SERVER-IP:8787/admin öffnen. Dort Passwort festlegen und Radarr/Sonarr/SABnzbd eintragen.
 #          Mehr ist nicht nötig: Medienordner und Grafikchip erkennt der Server selbst.
