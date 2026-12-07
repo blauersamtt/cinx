@@ -8,6 +8,8 @@
 <link rel="icon" href="/icon.svg">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/hoerbuecher.css">
+<script src="/icons.js"></script>
 </head>
 <body>
 <div id="login" class="center hidden">
@@ -38,13 +40,14 @@
   <header class="topbar" id="topbar">
     <a href="#/" class="brand" aria-label="CINX Start"><svg class="wordmark" viewBox="0 0 480 160" aria-hidden="true"><defs><linearGradient id="lg-top" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF3D2E"/><stop offset="1" stop-color="#FFB238"/></linearGradient></defs><g fill="none" stroke="#F4F4F6" stroke-width="26" stroke-linecap="square"><path d="M118 40H64Q40 40 40 64V96Q40 120 64 120H118"/><path d="M168 40V120"/></g><path d="M205 133V27H231L285 95V27H311V133H285L231 65V133Z" fill="#F4F4F6"/><g fill="none" stroke="url(#lg-top)" stroke-width="30" stroke-linecap="round"><path d="M362 40 442 120"/><path d="M442 40 362 120"/></g><path d="M393 66 424 80 393 94Z" fill="#0B0B10" stroke="#0B0B10" stroke-width="5" stroke-linejoin="round"/></svg></a>
     <nav id="nav">
-      <a href="#/" data-r="">Start</a>
-      <a href="#/filme" data-r="filme">Filme</a>
-      <a href="#/serien" data-r="serien">Serien</a>
-      <a href="#/entdecken" data-r="entdecken" id="navReq" class="hidden">Entdecken</a>
-      <a href="#/downloads" data-r="downloads" id="navDl" class="hidden">Downloads<span class="badge hidden" id="dlBadge"></span></a>
+      <a href="#/" data-r="" data-ico="home">Start</a>
+      <a href="#/filme" data-r="filme" data-ico="film">Filme</a>
+      <a href="#/serien" data-r="serien" data-ico="tv">Serien</a>
+      <a href="#/hoerbuecher" data-r="hoerbuecher" data-ico="headphones" id="navAudio" class="hidden">Hörbücher</a>
+      <a href="#/entdecken" data-r="entdecken" data-ico="compass" id="navReq" class="hidden">Entdecken</a>
+      <a href="#/downloads" data-r="downloads" data-ico="download" id="navDl" class="hidden">Downloads<span class="badge hidden" id="dlBadge"></span></a>
     </nav>
-    <input id="search" type="search" placeholder="Suchen …" aria-label="Suchen">
+    <label class="searchbox"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="search" type="search" placeholder="Suchen …" aria-label="Suchen"></label>
     <button class="me" id="me" aria-label="Profil" aria-haspopup="menu"></button>
   </header>
   <main id="view"></main>
@@ -55,5 +58,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="/app.js"></script>
+<script src="/hoerbuecher.js"></script>
 </body>
 </html>

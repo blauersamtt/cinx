@@ -1,11 +1,14 @@
 <?xml version="1.0"?>
-<!-- Unraid-Vorlage für den CINX-Server (Container-Name und Ordner heissen weiterhin "heimkino").
-     Installation: Datei nach /boot/config/plugins/dockerMan/templates-user/my-heimkino.xml kopieren,
-     dann Docker → Add Container → Template "heimkino" wählen. -->
+<!-- Unraid-Vorlage für den CINX-Server.
+     Installation: Datei nach /boot/config/plugins/dockerMan/templates-user/my-CINX.xml kopieren,
+     dann Docker → Add Container → Template "CINX" wählen.
+     Icon: Der Container liefert sein Logo selbst unter /icon.png. Steht dein Server nicht auf
+     192.168.1.165, die Adresse im Feld "Icon URL" anpassen. Der Einstellungsordner heisst
+     weiterhin appdata/heimkino, damit Profile, Geräte und Fortschritt erhalten bleiben. -->
 <Container version="2">
-  <Name>heimkino</Name>
-  <Repository>ghcr.io/blauersamtt/heimkino-server:latest</Repository>
-  <Registry>https://github.com/blauersamtt/heimkino/pkgs/container/heimkino-server</Registry>
+  <Name>CINX</Name>
+  <Repository>ghcr.io/blauersamtt/cinx-server:latest</Repository>
+  <Registry>https://github.com/blauersamtt/heimkino/pkgs/container/cinx-server</Registry>
   <Network>bridge</Network>
   <MyIP/>
   <Shell>sh</Shell>
@@ -16,7 +19,7 @@
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:8787]/admin</WebUI>
   <TemplateURL/>
-  <Icon/>
+  <Icon>http://192.168.1.165:8787/icon.png</Icon>
   <ExtraParams>--tmpfs /tmp/heimkino:size=4g</ExtraParams>
   <PostArgs/>
   <CPUset/>
