@@ -151,3 +151,15 @@ select.season { width: auto; }
   .grid { padding-top: 120px; grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); }
   .page { padding-top: 120px; }
 }
+
+/* Bewertungen, Fakten, Besetzung */
+.scores { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.score { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; background: rgba(0,0,0,.45); border-radius: 4px; padding: 2px 8px 2px 2px; }
+.score b { border-radius: 3px; padding: 1px 5px; font-size: 11px; color: #000; }
+.score.imdb b { background: #F5C518; } .score.rt b { background: #FA320A; color: #fff; }
+.score.tmdb b { background: #01B4E4; } .score.mc b { background: #66CC33; } .score.star b { background: var(--muted); }
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin-top: 16px; font-size: 14px; }
+.facts > div { display: contents; }
+.cast { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 8px; }
+.person { flex: 0 0 96px; text-align: center; font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
+.person .photo { width: 80px; height: 80px; margin: 0 auto 4px; border-radius: 50%; background: #333 center/cover no-repeat; display: grid; place-items: center; font-size: 28px; color: var(--muted); }

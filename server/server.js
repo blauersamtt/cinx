@@ -431,20 +431,57 @@ function probe(file) {
   return p;
 }
 
-function summary(info) {
+// ---------------------------------------------------------------- languages
+
+// ISO 639-1 -> the 639-2 codes (B and T) that appear in file tags, plus a German name.
+const LANGS = {
+  de: ['deu', 'ger', 'Deutsch'], en: ['eng', 'eng', 'Englisch'], fr: ['fra', 'fre', 'Französisch'], it: ['ita', 'ita', 'Italienisch'],
+  es: ['spa', 'spa', 'Spanisch'], pt: ['por', 'por', 'Portugiesisch'], nl: ['nld', 'dut', 'Niederländisch'], ja: ['jpn', 'jpn', 'Japanisch'],
+  ko: ['kor', 'kor', 'Koreanisch'], zh: ['zho', 'chi', 'Chinesisch'], ru: ['rus', 'rus', 'Russisch'], pl: ['pol', 'pol', 'Polnisch'],
+  tr: ['tur', 'tur', 'Türkisch'], sv: ['swe', 'swe', 'Schwedisch'], da: ['dan', 'dan', 'Dänisch'], no: ['nor', 'nor', 'Norwegisch'],
+  fi: ['fin', 'fin', 'Finnisch'], cs: ['ces', 'cze', 'Tschechisch'], hu: ['hun', 'hun', 'Ungarisch'], el: ['ell', 'gre', 'Griechisch'],
+  hi: ['hin', 'hin', 'Hindi'], ar: ['ara', 'ara', 'Arabisch'], he: ['heb', 'heb', 'Hebräisch'], uk: ['ukr', 'ukr', 'Ukrainisch'],
+};
+/** "ger", "deu", "de", "de-CH" -> "de" (or '' when unknown). */
+function langCode(tag) {
+  const t = String(tag || '').toLowerCase().split(/[-_]/)[0];
+  if (!t || t === 'und') return '';
+  if (LANGS[t]) return t;
+  for (const [k, [a, b]] of Object.entries(LANGS)) if (t === a || t === b) return k;
+  return '';
+}
+const langName = (tag) => { const c = langCode(tag); return c ? LANGS[c][2] : (tag && tag !== 'und' ? tag : ''); };
+
+/** Audio track for a device language: same language first, then the track flagged default, then the first. */
+function preferredAudio(audio, lang) {
+  const want = langCode(lang);
+  const pick = (want && audio.find((a) => langCode(a.language) === want && !/commentary|kommentar/i.test(a.title)))
+    || audio.find((a) => a.default) || audio[0];
+  return pick ? pick.index : 0;
+}
+
+function summary(info, lang = '') {
   const v = info.streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
   const audio = info.streams.filter((s) => s.codec_type === 'audio').map((s, i) => ({
-    index: i, codec: s.codec_name, channels: s.channels, language: s.tags?.language || '', title: s.tags?.title || '',
+    index: i, codec: s.codec_name, channels: s.channels, language: s.tags?.language || '', languageName: langName(s.tags?.language),
+    title: s.tags?.title || '', default: s.disposition?.default === 1,
   }));
   const subs = info.streams.filter((s) => s.codec_type === 'subtitle').map((s, i) => ({
-    index: i, codec: s.codec_name, language: s.tags?.language || '', title: s.tags?.title || '',
+    index: i, codec: s.codec_name, language: s.tags?.language || '', languageName: langName(s.tags?.language),
+    title: s.tags?.title || '', forced: s.disposition?.forced === 1,
   }));
   return {
     duration: Number(info.format?.duration || 0),
     container: info.format?.format_name || '',
     video: v ? { codec: v.codec_name, width: v.width, height: v.height, pixFmt: v.pix_fmt } : null,
-    audio, subtitles: subs,
+    audio, subtitles: subs, preferredAudio: preferredAudio(audio, lang),
   };
+}
+
+/** ?audio=N wins; otherwise the track matching ?lang= (the device language). */
+async function audioChoice(url, kind, id) {
+  if (url.searchParams.has('audio')) return Math.max(0, Number(url.searchParams.get('audio')) | 0);
+  return summary(await probe(await mediaFile(kind, id)), url.searchParams.get('lang') || '').preferredAudio;
 }
 
 // ---------------------------------------------------------------- direct play
@@ -587,7 +624,7 @@ function playlist(s) {
   const lines = ['#EXTM3U', '#EXT-X-VERSION:3', `#EXT-X-TARGETDURATION:${SEG}`, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD'];
   for (let i = 0; i < n; i++) {
     const d = Math.min(SEG, total - i * SEG);
-    lines.push(`#EXTINF:${Math.max(d, 0.1).toFixed(3)},`, `${i}.ts`);
+    lines.push(`#EXTINF:${Math.max(d, 0.1).toFixed(3)},`, `${i}.ts?audio=${s.audio}`);
   }
   lines.push('#EXT-X-ENDLIST', '');
   return lines.join('\n');
@@ -860,21 +897,22 @@ async function handle(req, res) {
   if (p === '/image') return remoteImage(url.searchParams.get('u') || '', res);
 
   if ((m = /^\/probe\/(movie|episode)\/(\d+)$/.exec(p))) {
-    return send(res, 200, summary(await probe(await mediaFile(m[1], m[2]))));
+    return send(res, 200, summary(await probe(await mediaFile(m[1], m[2])), url.searchParams.get('lang') || ''));
   }
   if ((m = /^\/stream\/(movie|episode)\/(\d+)$/.exec(p))) {
     return serveFile(req, res, await mediaFile(m[1], m[2]));
   }
   if ((m = /^\/webstream\/(movie|episode)\/(\d+)$/.exec(p))) {
     const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
-    const audio = Math.max(0, Number(url.searchParams.get('audio') || 0) | 0);
-    return webStream(req, res, await mediaFile(m[1], m[2]), t, audio);
+    return webStream(req, res, await mediaFile(m[1], m[2]), t, await audioChoice(url, m[1], m[2]));
   }
   if ((m = /^\/thumb\/(movie|episode)\/(\d+)$/.exec(p))) {
     return thumbnail(m[1], m[2], url.searchParams.get('w'), res);
   }
   if ((m = /^\/hls\/(movie|episode)\/(\d+)\/([a-zA-Z0-9-]+)\/(main\.m3u8|(\d+)\.ts)$/.exec(p))) {
-    const audio = Math.max(0, Number(url.searchParams.get('audio') || 0) | 0);
+    // Segment URLs carry ?audio= from the playlist, so the track stays the same even if the session restarts.
+    const running = sessions.get(m[3]);
+    const audio = m[4] !== 'main.m3u8' && running && !url.searchParams.has('audio') ? running.audio : await audioChoice(url, m[1], m[2]);
     const s = await getSession(m[3], m[1], m[2], audio);
     if (m[4] === 'main.m3u8') return send(res, 200, playlist(s), 'application/vnd.apple.mpegurl');
     return segment(s, Number(m[5]), res);

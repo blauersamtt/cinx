@@ -96,6 +96,12 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
         ExoPlayer.Builder(context, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .build()
+            .apply {
+                // Bei Direktwiedergabe die Tonspur in der Gerätesprache bevorzugen.
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setPreferredAudioLanguages(java.util.Locale.getDefault().language)
+                    .build()
+            }
     }
 
     // Landscape + immersive while the player is open.

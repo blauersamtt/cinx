@@ -4,6 +4,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------- Radarr / Sonarr DTOs (only the fields we use)
 
@@ -11,16 +12,53 @@ import java.util.concurrent.ConcurrentHashMap
 data class ArrImage(val coverType: String = "", val remoteUrl: String? = null)
 
 @Serializable
-data class ArrRatingValue(val value: Double = 0.0)
+data class ArrRatingValue(val value: Double = 0.0, val votes: Int = 0)
 
 /** Radarr v4+ nests ratings per source; Sonarr has a flat value. */
 @Serializable
-data class ArrRatings(val imdb: ArrRatingValue? = null, val tmdb: ArrRatingValue? = null, val value: Double? = null) {
-    val best: Double? get() = (imdb?.value ?: tmdb?.value ?: value)?.takeIf { it > 0.0 }
+data class ArrRatings(
+    val imdb: ArrRatingValue? = null,
+    val tmdb: ArrRatingValue? = null,
+    val metacritic: ArrRatingValue? = null,
+    val rottenTomatoes: ArrRatingValue? = null,
+    val value: Double? = null,
+) {
+    val best: Double? get() = (imdb?.value?.takeIf { it > 0 } ?: tmdb?.value?.takeIf { it > 0 } ?: value)?.takeIf { it > 0.0 }
+
+    /** Badges like Plex: IMDb 8.3 · RT 84% · TMDB 79% · Metacritic 72 (only sources that have a value). */
+    fun scores(): List<Score> = buildList {
+        imdb?.value?.takeIf { it > 0 }?.let { add(Score(ScoreSource.Imdb, String.format(java.util.Locale.GERMAN, "%.1f", it))) }
+        rottenTomatoes?.value?.takeIf { it > 0 }?.let { add(Score(ScoreSource.RottenTomatoes, "${it.roundToInt()}%")) }
+        tmdb?.value?.takeIf { it > 0 }?.let { add(Score(ScoreSource.Tmdb, "${(it * 10).roundToInt()}%")) }
+        metacritic?.value?.takeIf { it > 0 }?.let { add(Score(ScoreSource.Metacritic, "${it.roundToInt()}")) }
+        if (isEmpty()) value?.takeIf { it > 0 }?.let { add(Score(ScoreSource.Rating, String.format(java.util.Locale.GERMAN, "%.1f", it))) }
+    }
 }
 
+/** Technical details Radarr/Sonarr read from the file. */
 @Serializable
-data class RadarrFile(val id: Int = 0, val dateAdded: String? = null)
+data class ArrMediaInfo(
+    val audioChannels: Double = 0.0,
+    val audioCodec: String? = null,
+    val audioLanguages: String? = null,
+    val resolution: String? = null,
+    val videoCodec: String? = null,
+    val videoDynamicRangeType: String? = null,
+    val subtitles: String? = null,
+)
+
+@Serializable
+data class RadarrFile(val id: Int = 0, val dateAdded: String? = null, val mediaInfo: ArrMediaInfo? = null, val size: Long = 0)
+
+@Serializable
+data class RadarrCredit(
+    val personName: String = "",
+    val character: String? = null,
+    val job: String? = null,
+    val type: String = "",
+    val order: Int = 0,
+    val images: List<ArrImage> = emptyList(),
+)
 
 @Serializable
 data class RadarrMovie(
@@ -81,6 +119,17 @@ data class SonarrEpisode(
 
 enum class Kind { Movie, Series, Episode }
 
+enum class ScoreSource { Imdb, RottenTomatoes, Tmdb, Metacritic, Rating }
+
+data class Score(val source: ScoreSource, val text: String)
+
+/** "1080p · HEVC · HDR10", "Englisch, Deutsch · AC3 5.1", "Deutsch, Englisch" */
+data class Tech(val video: String, val audio: String, val subtitles: String, val sizeBytes: Long = 0)
+
+data class CastMember(val name: String, val role: String, val photo: String?)
+
+data class Credits(val directors: List<String>, val writers: List<String>, val cast: List<CastMember>)
+
 /** One thing the UI shows: a movie, a series or an episode. */
 data class Media(
     val kind: Kind,
@@ -90,6 +139,8 @@ data class Media(
     val overview: String = "",
     val genres: List<String> = emptyList(),
     val rating: Double? = null,
+    val scores: List<Score> = emptyList(),
+    val tech: Tech? = null,
     val certification: String? = null,
     val runtimeMin: Int = 0,
     val poster: String? = null,
@@ -140,6 +191,61 @@ private val GENRES_DE = mapOf(
 
 private fun List<String>.german() = map { GENRES_DE[it] ?: it }
 
+private val LANG_DE = mapOf(
+    "english" to "Englisch", "eng" to "Englisch", "en" to "Englisch",
+    "german" to "Deutsch", "ger" to "Deutsch", "deu" to "Deutsch", "de" to "Deutsch",
+    "french" to "Französisch", "fre" to "Französisch", "fra" to "Französisch",
+    "spanish" to "Spanisch", "spa" to "Spanisch", "italian" to "Italienisch", "ita" to "Italienisch",
+    "japanese" to "Japanisch", "jpn" to "Japanisch", "korean" to "Koreanisch", "kor" to "Koreanisch",
+    "chinese" to "Chinesisch", "chi" to "Chinesisch", "zho" to "Chinesisch", "dutch" to "Niederländisch",
+    "dut" to "Niederländisch", "nld" to "Niederländisch", "russian" to "Russisch", "rus" to "Russisch",
+    "portuguese" to "Portugiesisch", "por" to "Portugiesisch", "swedish" to "Schwedisch", "swe" to "Schwedisch",
+    "danish" to "Dänisch", "dan" to "Dänisch", "norwegian" to "Norwegisch", "nor" to "Norwegisch",
+    "finnish" to "Finnisch", "fin" to "Finnisch", "polish" to "Polnisch", "pol" to "Polnisch",
+    "turkish" to "Türkisch", "tur" to "Türkisch", "hindi" to "Hindi", "hin" to "Hindi",
+)
+
+/** "English/German" or "eng/ger" -> "Englisch, Deutsch" */
+private fun languages(raw: String?): String =
+    raw.orEmpty().split('/', ',').map { it.trim() }.filter { it.isNotEmpty() }
+        .map { LANG_DE[it.lowercase()] ?: it }.distinct().joinToString(", ")
+
+private fun videoCodec(c: String?): String = when (c?.lowercase()) {
+    null, "" -> ""
+    "x265", "h265", "hevc" -> "HEVC"
+    "x264", "h264", "avc" -> "H.264"
+    "av1" -> "AV1"
+    "vp9" -> "VP9"
+    "mpeg2", "mpeg2video" -> "MPEG-2"
+    else -> c
+}
+
+private fun resolutionLabel(r: String?): String {
+    val w = r?.substringBefore('x')?.trim()?.toIntOrNull() ?: return ""
+    return when {
+        w >= 3800 -> "4K"
+        w >= 1900 -> "1080p"
+        w >= 1260 -> "720p"
+        w > 0 -> "SD"
+        else -> ""
+    }
+}
+
+private fun channels(c: Double): String = when {
+    c <= 0 -> ""
+    c == 1.0 -> "Mono"
+    c == 2.0 -> "Stereo"
+    else -> String.format(java.util.Locale.US, "%.1f", c)
+}
+
+fun ArrMediaInfo.toTech(size: Long = 0): Tech {
+    val video = listOf(resolutionLabel(resolution), videoCodec(videoCodec), videoDynamicRangeType.orEmpty())
+        .filter { it.isNotBlank() }.joinToString(" · ")
+    val audioFormat = listOf(audioCodec.orEmpty(), channels(audioChannels)).filter { it.isNotBlank() }.joinToString(" ")
+    val audio = listOf(languages(audioLanguages), audioFormat).filter { it.isNotBlank() }.joinToString(" · ")
+    return Tech(video, audio, languages(subtitles).ifEmpty { "Keine" }, size)
+}
+
 /** Readable age rating: "12" -> "12+", others unchanged. */
 fun ageLabel(cert: String?): String? =
     cert?.trim()?.takeIf { it.isNotEmpty() }?.let { if (it.all(Char::isDigit)) "$it+" else it }
@@ -155,14 +261,16 @@ class Library(private val cfg: ServerConfig) {
         Net.json.decodeFromString(s, Net.get(b + path, cfg.auth))
 
     // ---- images
-    private fun cover(app: String, id: Int, name: String) = "$b/$app/MediaCover/$id/$name"
+    private fun cover(app: String, id: Int, name: String) = "$b/$app/api/v3/mediacover/$id/$name"
     private fun hasLogo(images: List<ArrImage>) = images.any { it.coverType == "clearlogo" }
     fun episodeThumb(id: Int, width: Int = 480) = "$b/thumb/episode/$id?w=$width"
 
     // ---- mapping
     private fun RadarrMovie.toMedia() = Media(
         kind = Kind.Movie, id = id, title = title, year = year, overview = overview.orEmpty(),
-        genres = genres.german(), rating = ratings?.best, certification = ageLabel(certification), runtimeMin = runtime,
+        genres = genres.german(), rating = ratings?.best, scores = ratings?.scores().orEmpty(),
+        tech = movieFile?.let { f -> f.mediaInfo?.toTech(f.size) },
+        certification = ageLabel(certification), runtimeMin = runtime,
         poster = cover("radarr", id, "poster-500.jpg"),
         backdrop = if (images.any { it.coverType == "fanart" }) cover("radarr", id, "fanart.jpg") else null,
         logo = if (hasLogo(images)) cover("radarr", id, "clearlogo.png") else null,
@@ -171,7 +279,8 @@ class Library(private val cfg: ServerConfig) {
 
     private fun SonarrSeries.toMedia() = Media(
         kind = Kind.Series, id = id, title = title, year = year, overview = overview.orEmpty(),
-        genres = genres.german(), rating = ratings?.best, certification = ageLabel(certification), runtimeMin = runtime,
+        genres = genres.german(), rating = ratings?.best, scores = ratings?.scores().orEmpty(),
+        certification = ageLabel(certification), runtimeMin = runtime,
         poster = cover("sonarr", id, "poster-500.jpg"),
         backdrop = if (images.any { it.coverType == "fanart" }) cover("sonarr", id, "fanart.jpg") else null,
         logo = if (hasLogo(images)) cover("sonarr", id, "clearlogo.png") else null,
@@ -227,6 +336,19 @@ class Library(private val cfg: ServerConfig) {
         return e.toMedia(runCatching { seriesById(e.seriesId) }.getOrNull())
     }
 
+    /** Director, writers and the main cast (Radarr only; photos come through the own server). */
+    suspend fun credits(movieId: Int): Credits {
+        val all = get("/radarr/api/v3/credit?movieId=$movieId", ListSerializer(RadarrCredit.serializer()))
+        val crew = all.filter { it.type == "crew" }
+        fun jobs(vararg names: String) = crew.filter { c -> names.any { it.equals(c.job, ignoreCase = true) } }
+            .map { it.personName }.distinct()
+        val cast = all.filter { it.type == "cast" }.sortedBy { it.order }.take(20).map { c ->
+            val photo = c.images.firstOrNull { it.coverType == "headshot" }?.remoteUrl
+            CastMember(c.personName, c.character.orEmpty(), photo?.let { "$b/image?u=${it.enc()}" })
+        }
+        return Credits(jobs("Director"), jobs("Screenplay", "Writer", "Story", "Novel").take(4), cast)
+    }
+
     suspend fun byKey(key: String): Media {
         val (kind, id) = Media.parseKey(key) ?: error("Unbekannter Titel")
         return when (kind) {
@@ -239,7 +361,8 @@ class Library(private val cfg: ServerConfig) {
     // ---- playback
     private fun kindPath(kind: Kind) = if (kind == Kind.Movie) "movie" else "episode"
     fun streamUrl(kind: Kind, id: Int) = "$b/stream/${kindPath(kind)}/$id"
-    fun hlsUrl(kind: Kind, id: Int, session: String) = "$b/hls/${kindPath(kind)}/$id/$session/main.m3u8"
+    fun hlsUrl(kind: Kind, id: Int, session: String) =
+        "$b/hls/${kindPath(kind)}/$id/$session/main.m3u8?lang=${java.util.Locale.getDefault().language}"
     suspend fun stopTranscode(session: String) {
         runCatching { Net.delete("$b/hls/$session", cfg.auth) }
     }
