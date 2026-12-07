@@ -14,7 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 
-const VERSION = '0.3.2';
+const VERSION = '0.3.3';
 const env = (k, d = '') => (process.env[k] ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 const log = (...a) => console.log(new Date().toISOString(), ...a);
