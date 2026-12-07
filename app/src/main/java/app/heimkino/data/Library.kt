@@ -51,14 +51,83 @@ data class ArrMediaInfo(
 data class RadarrFile(val id: Int = 0, val dateAdded: String? = null, val mediaInfo: ArrMediaInfo? = null, val size: Long = 0)
 
 @Serializable
-data class RadarrCredit(
-    val personName: String = "",
-    val character: String? = null,
-    val job: String? = null,
-    val type: String = "",
-    val order: Int = 0,
-    val images: List<ArrImage> = emptyList(),
+data class SonarrEpisodeFile(val id: Int = 0, val size: Long = 0, val mediaInfo: ArrMediaInfo? = null)
+
+/** GET /meta/<kind>/<id>: cast and crew (TMDB via Radarr for movies, TVmaze for series and episodes). */
+@Serializable
+data class MetaPerson(val name: String = "", val role: String = "", val photo: String? = null, val voice: Boolean = false, val guest: Boolean = false)
+
+@Serializable
+data class Meta(
+    val source: String = "",
+    val rating: Double? = null,
+    val directors: List<String> = emptyList(),
+    val writers: List<String> = emptyList(),
+    val creators: List<String> = emptyList(),
+    val network: String? = null,
+    val status: String? = null,
+    val image: String? = null,
+    val cast: List<MetaPerson> = emptyList(),
 )
+
+/** GET /probe/<kind>/<id>: the streams in the file. */
+@Serializable
+data class ProbeAudio(
+    val index: Int = 0,
+    val codec: String = "",
+    val channels: Int = 0,
+    val language: String = "",
+    val languageName: String = "",
+    val title: String = "",
+    val default: Boolean = false,
+)
+
+@Serializable
+data class ProbeSub(
+    val id: String = "",
+    val codec: String = "",
+    val language: String = "",
+    val languageName: String = "",
+    val title: String = "",
+    val forced: Boolean = false,
+    val text: Boolean = false,
+    val external: Boolean = false,
+)
+
+@Serializable
+data class ProbeVideo(val codec: String = "", val width: Int = 0, val height: Int = 0)
+
+@Serializable
+data class Probe(
+    val duration: Double = 0.0,
+    val container: String = "",
+    val video: ProbeVideo? = null,
+    val audio: List<ProbeAudio> = emptyList(),
+    val subtitles: List<ProbeSub> = emptyList(),
+    val preferredAudio: Int = 0,
+)
+
+fun ProbeAudio.label(): String {
+    val lang = languageName.ifBlank { language.takeIf { it.isNotBlank() && it != "und" }?.uppercase() ?: "Spur ${index + 1}" }
+    val ch = when (channels) { 0 -> ""; 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; else -> "$channels Kanäle" }
+    val codecName = when (codec.lowercase()) {
+        "aac" -> "AAC"; "ac3" -> "Dolby Digital"; "eac3" -> "Dolby Digital+"; "dts" -> "DTS"; "truehd" -> "TrueHD"
+        "mp3" -> "MP3"; "opus" -> "Opus"; "flac" -> "FLAC"; else -> codec.uppercase()
+    }
+    return listOf(lang, listOf(codecName, ch).filter { it.isNotBlank() }.joinToString(" "), title.takeIf { it.isNotBlank() && it != lang })
+        .filterNotNull().filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+fun ProbeSub.label(): String {
+    val lang = languageName.ifBlank { language.takeIf { it.isNotBlank() && it != "und" }?.uppercase() ?: "Unbekannt" }
+    val extra = buildList {
+        if (forced) add("erzwungen")
+        if (title.isNotBlank() && title != "Datei") add(title)
+        if (external) add("Datei")
+        if (!text) add("Bild")
+    }
+    return if (extra.isEmpty()) lang else "$lang (${extra.joinToString(", ")})"
+}
 
 @Serializable
 data class RadarrMovie(
@@ -74,6 +143,10 @@ data class RadarrMovie(
     val added: String? = null,
     val images: List<ArrImage> = emptyList(),
     val movieFile: RadarrFile? = null,
+    val youtubeTrailerId: String? = null,
+    val studio: String? = null,
+    val inCinemas: String? = null,
+    val digitalRelease: String? = null,
 )
 
 @Serializable
@@ -97,6 +170,9 @@ data class SonarrSeries(
     val ratings: ArrRatings? = null,
     val added: String? = null,
     val previousAiring: String? = null,
+    val firstAired: String? = null,
+    val network: String? = null,
+    val status: String? = null,
     val images: List<ArrImage> = emptyList(),
     val seasons: List<SonarrSeason> = emptyList(),
     val statistics: SonarrStats? = null,
@@ -113,22 +189,22 @@ data class SonarrEpisode(
     val hasFile: Boolean = false,
     val runtime: Int = 0,
     val airDateUtc: String? = null,
+    val airDate: String? = null,
+    val episodeFile: SonarrEpisodeFile? = null,
 )
 
 // ---------------------------------------------------------------- app model
 
 enum class Kind { Movie, Series, Episode }
 
-enum class ScoreSource { Imdb, RottenTomatoes, Tmdb, Metacritic, Rating }
+enum class ScoreSource { Imdb, RottenTomatoes, Tmdb, Metacritic, TvMaze, Rating }
 
 data class Score(val source: ScoreSource, val text: String)
 
 /** "1080p · HEVC · HDR10", "Englisch, Deutsch · AC3 5.1", "Deutsch, Englisch" */
 data class Tech(val video: String, val audio: String, val subtitles: String, val sizeBytes: Long = 0)
 
-data class CastMember(val name: String, val role: String, val photo: String?)
-
-data class Credits(val directors: List<String>, val writers: List<String>, val cast: List<CastMember>)
+data class CastMember(val name: String, val role: String, val photo: String?, val guest: Boolean = false)
 
 /** One thing the UI shows: a movie, a series or an episode. */
 data class Media(
@@ -151,6 +227,14 @@ data class Media(
     val playable: Boolean = false,
     val seasonNumbers: List<Int> = emptyList(),
     val episodeFiles: Int = 0,
+    /** Release / first air / air date (ISO). */
+    val date: String = "",
+    val trailer: String? = null,
+    val studio: String? = null,
+    val network: String? = null,
+    val status: String? = null,
+    /** Episodes: frame from the file (server thumbnail). */
+    val still: String? = null,
     // Episodes only
     val seriesId: Int = 0,
     val seriesTitle: String = "",
@@ -264,6 +348,7 @@ class Library(private val cfg: ServerConfig) {
     private fun cover(app: String, id: Int, name: String) = "$b/$app/api/v3/mediacover/$id/$name"
     private fun hasLogo(images: List<ArrImage>) = images.any { it.coverType == "clearlogo" }
     fun episodeThumb(id: Int, width: Int = 480) = "$b/thumb/episode/$id?w=$width"
+    fun movieThumb(id: Int, width: Int = 480) = "$b/thumb/movie/$id?w=$width"
 
     // ---- mapping
     private fun RadarrMovie.toMedia() = Media(
@@ -275,6 +360,8 @@ class Library(private val cfg: ServerConfig) {
         backdrop = if (images.any { it.coverType == "fanart" }) cover("radarr", id, "fanart.jpg") else null,
         logo = if (hasLogo(images)) cover("radarr", id, "clearlogo.png") else null,
         added = movieFile?.dateAdded ?: added.orEmpty(), playable = hasFile,
+        date = inCinemas ?: digitalRelease ?: "", trailer = youtubeTrailerId?.takeIf { it.isNotBlank() },
+        studio = studio?.takeIf { it.isNotBlank() },
     )
 
     private fun SonarrSeries.toMedia() = Media(
@@ -290,15 +377,17 @@ class Library(private val cfg: ServerConfig) {
         seasonNumbers = seasons.filter { (it.statistics?.episodeFileCount ?: 0) > 0 }.map { it.seasonNumber }
             .sortedWith(compareBy { if (it == 0) Int.MAX_VALUE else it }),
         episodeFiles = statistics?.episodeFileCount ?: 0,
+        date = firstAired.orEmpty(), network = network?.takeIf { it.isNotBlank() }, status = status,
     )
 
     private fun SonarrEpisode.toMedia(series: Media?) = Media(
         kind = Kind.Episode, id = id, title = title?.takeIf { it.isNotBlank() } ?: "Folge $episodeNumber",
         overview = overview.orEmpty(), runtimeMin = runtime.takeIf { it > 0 } ?: (series?.runtimeMin ?: 0),
-        poster = series?.poster, backdrop = if (hasFile) episodeThumb(id) else series?.backdrop,
-        added = airDateUtc.orEmpty(), playable = hasFile,
+        poster = series?.poster, backdrop = series?.backdrop, still = if (hasFile) episodeThumb(id) else null,
+        added = airDateUtc.orEmpty(), playable = hasFile, date = airDate ?: airDateUtc.orEmpty(),
         seriesId = seriesId, seriesTitle = series?.title.orEmpty(), season = seasonNumber, episode = episodeNumber,
         certification = series?.certification, genres = series?.genres.orEmpty(),
+        tech = episodeFile?.let { f -> f.mediaInfo?.toTech(f.size) }, network = series?.network,
     )
 
     // ---- queries (whole lists are cached briefly, since Radarr/Sonarr always return everything)
@@ -324,30 +413,37 @@ class Library(private val cfg: ServerConfig) {
         ?: get("/sonarr/api/v3/series/$id", SonarrSeries.serializer()).toMedia()
 
     /** All episodes of a series (including ones not downloaded yet), sorted; specials last. */
-    suspend fun episodes(seriesId: Int): List<Media> {
+    suspend fun episodes(seriesId: Int, force: Boolean = false): List<Media> = cached("episodes:$seriesId", force) {
         val s = runCatching { seriesById(seriesId) }.getOrNull()
-        return get("/sonarr/api/v3/episode?seriesId=$seriesId", ListSerializer(SonarrEpisode.serializer()))
+        get("/sonarr/api/v3/episode?seriesId=$seriesId&includeEpisodeFile=true", ListSerializer(SonarrEpisode.serializer()))
             .map { it.toMedia(s) }
             .sortedWith(compareBy({ if (it.season == 0) Int.MAX_VALUE else it.season }, { it.episode }))
     }
 
     suspend fun episode(id: Int): Media {
-        val e = get("/sonarr/api/v3/episode/$id", SonarrEpisode.serializer())
-        return e.toMedia(runCatching { seriesById(e.seriesId) }.getOrNull())
+        val e = get("/sonarr/api/v3/episode/$id?includeEpisodeFile=true", SonarrEpisode.serializer())
+        val series = runCatching { seriesById(e.seriesId) }.getOrNull()
+        // The single-episode endpoint may leave out the file details; the series list has them.
+        val full = if (e.episodeFile?.mediaInfo == null) runCatching { episodes(e.seriesId).firstOrNull { it.id == id } }.getOrNull() else null
+        return full ?: e.toMedia(series)
     }
 
-    /** Director, writers and the main cast (Radarr only; photos come through the own server). */
-    suspend fun credits(movieId: Int): Credits {
-        val all = get("/radarr/api/v3/credit?movieId=$movieId", ListSerializer(RadarrCredit.serializer()))
-        val crew = all.filter { it.type == "crew" }
-        fun jobs(vararg names: String) = crew.filter { c -> names.any { it.equals(c.job, ignoreCase = true) } }
-            .map { it.personName }.distinct()
-        val cast = all.filter { it.type == "cast" }.sortedBy { it.order }.take(20).map { c ->
-            val photo = c.images.firstOrNull { it.coverType == "headshot" }?.remoteUrl
-            CastMember(c.personName, c.character.orEmpty(), photo?.let { "$b/image?u=${it.enc()}" })
-        }
-        return Credits(jobs("Director"), jobs("Screenplay", "Writer", "Story", "Novel").take(4), cast)
+    /** Cast and crew; photos are remote URLs and go through the own server. */
+    suspend fun meta(kind: Kind, id: Int): Meta {
+        val path = when (kind) { Kind.Movie -> "movie"; Kind.Series -> "series"; Kind.Episode -> "episode" }
+        return get("/meta/$path/$id", Meta.serializer())
     }
+
+    fun castOf(meta: Meta): List<CastMember> = meta.cast.map { c ->
+        CastMember(c.name, c.role, c.photo?.takeIf { it.isNotBlank() }?.let { proxied(it) }, c.guest)
+    }
+
+    fun proxied(remote: String) = "$b/image?u=${remote.enc()}"
+
+    suspend fun probe(kind: Kind, id: Int): Probe =
+        get("/probe/${kindPath(kind)}/$id?lang=${java.util.Locale.getDefault().language}", Probe.serializer())
+
+    fun subsUrl(kind: Kind, id: Int, subId: String) = "$b/subs/${kindPath(kind)}/$id/$subId.vtt"
 
     suspend fun byKey(key: String): Media {
         val (kind, id) = Media.parseKey(key) ?: error("Unbekannter Titel")
@@ -361,14 +457,15 @@ class Library(private val cfg: ServerConfig) {
     // ---- playback
     private fun kindPath(kind: Kind) = if (kind == Kind.Movie) "movie" else "episode"
     fun streamUrl(kind: Kind, id: Int) = "$b/stream/${kindPath(kind)}/$id"
-    fun hlsUrl(kind: Kind, id: Int, session: String) =
-        "$b/hls/${kindPath(kind)}/$id/$session/main.m3u8?lang=${java.util.Locale.getDefault().language}"
+    fun hlsUrl(kind: Kind, id: Int, session: String, audio: Int? = null) =
+        "$b/hls/${kindPath(kind)}/$id/$session/main.m3u8?" +
+            (if (audio != null && audio >= 0) "audio=$audio" else "lang=${java.util.Locale.getDefault().language}")
     suspend fun stopTranscode(session: String) {
         runCatching { Net.delete("$b/hls/$session", cfg.auth) }
     }
 
     private suspend fun cached(name: String, force: Boolean, load: suspend () -> List<Media>): List<Media> {
-        val key = "$b|$name"
+        val key = "$b|${cfg.profileKey}|$name"
         val hit = cache[key]
         if (!force && hit != null && System.currentTimeMillis() - hit.first < 5 * 60_000) return hit.second
         return load().also { cache[key] = System.currentTimeMillis() to it }
@@ -387,7 +484,47 @@ data class ServerInfo(
     val sonarr: Boolean = false,
     val sab: Boolean = false,
     val hwaccel: String = "none",
+    val user: ProfileInfo? = null,
+    val shared: Boolean = true,
 )
+
+@Serializable
+data class ProfileInfo(
+    val id: String = "",
+    val name: String = "",
+    val color: String = "",
+    val pin: Boolean = false,
+    val owner: Boolean = false,
+    val kids: Boolean = false,
+    val maxAge: Int = 0,
+    val canRequest: Boolean = false,
+)
+
+@Serializable
+data class DeviceInfo(val id: String = "", val name: String = "")
+
+@Serializable
+data class ProfilesResponse(
+    val required: Boolean = false,
+    val current: ProfileInfo? = null,
+    val shared: Boolean = true,
+    val device: DeviceInfo? = null,
+    val profiles: List<ProfileInfo> = emptyList(),
+)
+
+@Serializable
+data class ProfileChoice(val profile: String = "", val user: ProfileInfo? = null)
+
+suspend fun loadProfiles(cfg: ServerConfig): ProfilesResponse =
+    Net.json.decodeFromString(ProfilesResponse.serializer(), Net.get(cfg.base + "/api/profiles", cfg.auth))
+
+suspend fun chooseProfile(cfg: ServerConfig, id: String, pin: String?): ProfileChoice {
+    val body = kotlinx.serialization.json.buildJsonObject {
+        put("id", kotlinx.serialization.json.JsonPrimitive(id))
+        if (pin != null) put("pin", kotlinx.serialization.json.JsonPrimitive(pin))
+    }
+    return Net.json.decodeFromString(ProfileChoice.serializer(), Net.post(cfg.base + "/api/profile", body.toString(), cfg.auth))
+}
 
 @Serializable
 private data class PairResponse(val token: String = "")
@@ -396,13 +533,14 @@ private data class PairResponse(val token: String = "")
 fun isPairingCode(input: String) = input.filter { !it.isWhitespace() }.let { it.length == 6 && it.all(Char::isDigit) }
 
 /** Exchanges a one-time pairing code for the server's token. */
-suspend fun pairToken(url: String, code: String): String {
-    val body = "{\"code\":\"${code.filter(Char::isDigit)}\"}"
+suspend fun pairToken(url: String, code: String, deviceName: String): String {
+    val body = kotlinx.serialization.json.buildJsonObject {
+        put("code", kotlinx.serialization.json.JsonPrimitive(code.filter(Char::isDigit)))
+        put("name", kotlinx.serialization.json.JsonPrimitive(deviceName))
+    }.toString()
     val r = Net.json.decodeFromString(PairResponse.serializer(), Net.post(url.base() + "/api/pair", body))
     return r.token.ifBlank { error("Server hat kein Token geliefert") }
 }
 
-suspend fun serverInfo(url: String, token: String): ServerInfo {
-    val cfg = ServerConfig(serverUrl = url, token = token)
-    return Net.json.decodeFromString(ServerInfo.serializer(), Net.get(cfg.base + "/api/info", cfg.auth))
-}
+suspend fun serverInfo(cfg: ServerConfig): ServerInfo =
+    Net.json.decodeFromString(ServerInfo.serializer(), Net.get(cfg.base + "/api/info", cfg.auth))

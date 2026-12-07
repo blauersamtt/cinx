@@ -7,18 +7,29 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
+import java.util.UUID
 
 /**
- * Connection to the own Heimkino server on the NAS. That server holds the Radarr/Sonarr/SAB keys,
- * so the phone only knows one address and one token. Stored only in the app's private storage.
+ * One CINX server (usually a container on the NAS). That server holds the Radarr/Sonarr/SAB keys, so the app
+ * only knows an address, its own device token and the chosen profile. Stored only in the app's private storage.
  */
 @Serializable
 data class ServerConfig(
-    val deviceId: String = "",
-    val profileName: String = "",
+    val id: String = "",
+    val name: String = "",
     val serverUrl: String = "",
     val token: String = "",
-    // What the server reported on the last successful connection test.
+    /** Signed profile key from POST /api/profile, sent as X-Profile on shared devices. */
+    val profileKey: String = "",
+    val profileId: String = "",
+    val profileName: String = "",
+    val profileColor: String = "",
+    val profilePin: Boolean = false,
+    val kids: Boolean = false,
+    val canRequest: Boolean = true,
+    /** Shared device ("Wer schaut?") or fixed to one profile. */
+    val shared: Boolean = true,
+    // What the server reported on the last successful connection.
     val radarr: Boolean = false,
     val sonarr: Boolean = false,
     val sab: Boolean = false,
@@ -26,22 +37,58 @@ data class ServerConfig(
     val hasServer get() = serverUrl.isNotBlank() && token.isNotBlank()
     val hasRadarr get() = hasServer && radarr
     val hasSonarr get() = hasServer && sonarr
-    val hasSab get() = hasServer && sab
+    val hasSab get() = hasServer && sab && canRequest
     val base get() = serverUrl.base()
-    val auth get() = mapOf("Authorization" to "Bearer ${token.trim().headerSafe()}")
+    val auth: Map<String, String>
+        get() = buildMap {
+            put("Authorization", "Bearer ${token.trim().headerSafe()}")
+            if (profileKey.isNotBlank()) put("X-Profile", profileKey.headerSafe())
+        }
+    val displayName get() = name.ifBlank { hostOf(serverUrl) }
 }
+
+@Serializable
+data class AppState(
+    val deviceId: String = "",
+    val servers: List<ServerConfig> = emptyList(),
+    val activeId: String = "",
+    /** "serverId|profileId" pairs that already got the old on-device watch progress. */
+    val progressUploaded: List<String> = emptyList(),
+) {
+    val active: ServerConfig? get() = servers.firstOrNull { it.id == activeId } ?: servers.firstOrNull()
+}
+
+/** Shape of the single-server config up to 0.3.x. */
+@Serializable
+private data class LegacyConfig(val serverUrl: String = "", val token: String = "", val radarr: Boolean = false, val sonarr: Boolean = false, val sab: Boolean = false)
+
+fun hostOf(url: String): String =
+    url.trim().substringAfter("://").substringBefore('/').substringBefore(':').ifBlank { url.trim() }
 
 private val Context.store by preferencesDataStore(name = "heimkino")
 private val CONFIG = stringPreferencesKey("config")
+private val STATE = stringPreferencesKey("state")
 
 class ConfigStore(private val context: Context) {
-    val config: Flow<ServerConfig> = context.store.data.map { prefs ->
-        prefs[CONFIG]
-            ?.let { runCatching { Net.json.decodeFromString(ServerConfig.serializer(), it) }.getOrNull() }
-            ?: ServerConfig()
+    val state: Flow<AppState> = context.store.data.map { decode(it) }
+
+    private fun decode(prefs: androidx.datastore.preferences.core.Preferences): AppState =
+        prefs[STATE]?.let { runCatching { Net.json.decodeFromString(AppState.serializer(), it) }.getOrNull() }
+            ?: migrate(prefs[CONFIG])
+
+    /** Turns the old single server into the first entry of the list. */
+    private fun migrate(raw: String?): AppState {
+        val old = raw?.let { runCatching { Net.json.decodeFromString(LegacyConfig.serializer(), it) }.getOrNull() }
+        if (old == null || old.serverUrl.isBlank() || old.token.isBlank()) return AppState()
+        val id = UUID.randomUUID().toString()
+        val s = ServerConfig(
+            id = id, name = hostOf(old.serverUrl), serverUrl = old.serverUrl, token = old.token,
+            radarr = old.radarr, sonarr = old.sonarr, sab = old.sab,
+        )
+        return AppState(servers = listOf(s), activeId = id)
     }
 
-    suspend fun save(config: ServerConfig) {
-        context.store.edit { it[CONFIG] = Net.json.encodeToString(ServerConfig.serializer(), config) }
+    suspend fun update(f: (AppState) -> AppState) {
+        context.store.edit { prefs -> prefs[STATE] = Net.json.encodeToString(AppState.serializer(), f(decode(prefs))) }
     }
 }

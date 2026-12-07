@@ -1,18 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android TV launcher banner (16:9): dark background with the house/play mark. -->
+<!-- Android TV launcher banner (16:9): the CINX wordmark (brand/cinx-logo.svg) on nacht. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="320dp"
     android:height="180dp"
     android:viewportWidth="320"
     android:viewportHeight="180">
-    <path android:fillColor="#FF0B0B0E" android:pathData="M0,0h320v180h-320z" />
-    <path android:fillColor="#FF17171C" android:pathData="M0,120h320v60h-320z" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFF2A93B"
-        android:strokeWidth="7"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M120,88 L160,54 L200,88 L200,132 L120,132 Z" />
-    <path android:fillColor="#FFF2A93B" android:pathData="M150,84 L150,116 L177,100 Z" />
+    <path android:fillColor="#FF0B0B10" android:pathData="M0,0h320v180h-320z" />
+    <group
+        android:translateX="39"
+        android:translateY="50"
+        android:scaleX="0.5"
+        android:scaleY="0.5">
+        <!-- C and I -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFF4F4F6"
+            android:strokeWidth="26"
+            android:strokeLineCap="square"
+            android:strokeLineJoin="miter"
+            android:pathData="M118,40H64Q40,40 40,64V96Q40,120 64,120H118 M168,40V120" />
+        <!-- N -->
+        <path
+            android:fillColor="#FFF4F4F6"
+            android:pathData="M205,133V27H231L285,95V27H311V133H285L231,65V133Z" />
+        <!-- X = brand mark -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeWidth="30"
+            android:strokeLineCap="round"
+            android:pathData="M362,40 L442,120 M442,40 L362,120">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="347"
+                    android:startY="25"
+                    android:endX="457"
+                    android:endY="135">
+                    <item android:offset="0" android:color="#FFFF3D2E" />
+                    <item android:offset="1" android:color="#FFFFB238" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:fillColor="#FF0B0B10"
+            android:strokeColor="#FF0B0B10"
+            android:strokeWidth="5"
+            android:strokeLineJoin="round"
+            android:pathData="M393,66 L424,80 L393,94 Z" />
+    </group>
 </vector>

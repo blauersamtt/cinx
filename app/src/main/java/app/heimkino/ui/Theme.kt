@@ -9,25 +9,29 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/** Heimkino palette: streaming-style near-black with a warm amber accent. */
+/** CINX palette (brand/tokens.json): nacht, kohle, schiefer, linie, nebel, licht, glut→bernstein, akzent. */
 object HK {
-    val Bg = Color(0xFF0B0B0E)
-    val Surface = Color(0xFF17171C)
-    val Surface2 = Color(0xFF24242B)
-    val Line = Color(0x29FFFFFF)
-    val Accent = Color(0xFFF2A93B)
-    val Text = Color(0xFFF4F4F5)
-    val Muted = Color(0xFFA1A1AA)
-    val Good = Color(0xFF4ADE80)
-    val Danger = Color(0xFFF87171)
+    val Bg = Color(0xFF0B0B10)        // nacht
+    val Surface = Color(0xFF15151C)   // kohle
+    val Surface2 = Color(0xFF22222C)  // schiefer
+    val Line = Color(0x1FFFFFFF)      // linie (12 % Weiß)
+    val Muted = Color(0xFF8E8E9C)     // nebel
+    val Text = Color(0xFFF4F4F6)      // licht
+    val Glut = Color(0xFFFF3D2E)
+    val Bernstein = Color(0xFFFFB238)
+    val Accent = Color(0xFFFF6A2B)    // akzent; text on it: nacht
+    val OnAccent = Bg
+    val Good = Color(0xFF34C77B)      // erfolg
+    val Danger = Color(0xFFFF4D5E)    // fehler
+    val Brand = androidx.compose.ui.graphics.Brush.linearGradient(listOf(Glut, Bernstein))
 }
 
 private val base = Typography()
 
 private val typography = Typography(
-    headlineLarge = base.headlineLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
-    headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    headlineSmall = base.headlineSmall.copy(fontWeight = FontWeight.Bold),
+    headlineLarge = base.headlineLarge.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp),
+    headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.3).sp),
+    headlineSmall = base.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
     titleLarge = base.titleLarge.copy(fontWeight = FontWeight.Bold),
     titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold),
     labelLarge = base.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
@@ -39,7 +43,7 @@ fun HeimkinoTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = HK.Accent,
-            onPrimary = Color.Black,
+            onPrimary = HK.OnAccent,
             secondary = HK.Accent,
             background = HK.Bg,
             onBackground = HK.Text,

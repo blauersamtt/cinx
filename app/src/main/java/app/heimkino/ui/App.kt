@@ -37,7 +37,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.heimkino.data.Sab
+import app.heimkino.LocalApp
 import app.heimkino.rememberConfig
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.delay
 
 private object Routes {
@@ -48,6 +50,7 @@ private object Routes {
     const val SEARCH = "search"
     const val DETAIL = "detail/{id}"
     const val PLAYER = "player/{id}"
+    const val PROFILES = "profiles"
 }
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
@@ -62,9 +65,26 @@ private val tabs = listOf(
 fun HeimkinoNav() {
     val nav = rememberNavController()
     val cfg = rememberConfig()
+    val app = LocalApp.current
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
-    val showBar = tabs.any { it.route == route }
+    // Profiles that may not request see neither Anfragen nor Downloads.
+    val visibleTabs = if (cfg.canRequest) tabs else tabs.take(1)
+    val showBar = visibleTabs.size > 1 && visibleTabs.any { it.route == route }
+
+    // "Wer schaut?" whenever the server wants a profile (start, 428, switching servers).
+    val needProfile by app.needProfile.collectAsState()
+    LaunchedEffect(needProfile, route) {
+        if (needProfile && route != null && route != Routes.PROFILES && route != Routes.SETTINGS) {
+            nav.navigate(Routes.PROFILES) { launchSingleTop = true }
+        }
+    }
+    // A profile without request rights must not stay on those tabs.
+    LaunchedEffect(cfg.canRequest, route) {
+        if (!cfg.canRequest && (route == Routes.REQUESTS || route == Routes.DOWNLOADS)) {
+            nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } }
+        }
+    }
 
     // Small badge on the Downloads tab, refreshed every 10 s.
     var active by remember { mutableIntStateOf(0) }
@@ -82,7 +102,7 @@ fun HeimkinoNav() {
         bottomBar = {
             if (showBar) {
                 NavigationBar(containerColor = HK.Bg.copy(alpha = 0.97f), tonalElevation = 0.dp) {
-                    tabs.forEach { tab ->
+                    visibleTabs.forEach { tab ->
                         NavigationBarItem(
                             selected = route == tab.route,
                             onClick = {
@@ -94,7 +114,7 @@ fun HeimkinoNav() {
                             },
                             icon = {
                                 if (tab.route == Routes.DOWNLOADS && active > 0) {
-                                    BadgedBox(badge = { Badge(containerColor = HK.Accent, contentColor = Color.Black) { Text("$active") } }) {
+                                    BadgedBox(badge = { Badge(containerColor = HK.Accent, contentColor = HK.OnAccent) { Text("$active") } }) {
                                         Icon(tab.icon, null)
                                     }
                                 } else {
@@ -123,6 +143,7 @@ fun HeimkinoNav() {
                         onPlay = { nav.navigate("player/$it") },
                         onSearch = { nav.navigate(Routes.SEARCH) },
                         onSettings = { nav.navigate(Routes.SETTINGS) },
+                        onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } },
                     )
                 }
                 composable(Routes.DETAIL, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
@@ -130,6 +151,13 @@ fun HeimkinoNav() {
                         id = it.arguments?.getString("id").orEmpty(),
                         onBack = { nav.popBackStack() },
                         onPlay = { id -> nav.navigate("player/$id") },
+                        onOpen = { id -> nav.navigate("detail/$id") },
+                    )
+                }
+                composable(Routes.PROFILES) {
+                    ProfileScreen(
+                        onDone = { if (!nav.popBackStack()) nav.navigate(Routes.HOME) },
+                        onSettings = { nav.navigate(Routes.SETTINGS) },
                     )
                 }
                 composable(Routes.PLAYER, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
@@ -144,7 +172,7 @@ fun HeimkinoNav() {
                 }
                 composable(Routes.REQUESTS) { RequestsScreen(onSettings = { nav.navigate(Routes.SETTINGS) }) }
                 composable(Routes.DOWNLOADS) { DownloadsScreen(onSettings = { nav.navigate(Routes.SETTINGS) }) }
-                composable(Routes.SETTINGS) { SettingsScreen(onBack = { nav.popBackStack() }) }
+                composable(Routes.SETTINGS) { SettingsScreen(onBack = { nav.popBackStack() }, onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } }) }
             }
             // Scrim behind the status bar so scrolled content never collides with the clock.
             if (route != Routes.PLAYER) {

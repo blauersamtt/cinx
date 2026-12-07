@@ -1,6 +1,9 @@
 package app.heimkino.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,20 +15,28 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,47 +44,201 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.heimkino.LocalApp
 import app.heimkino.data.Library
 import app.heimkino.data.ServerConfig
+import app.heimkino.data.hostOf
 import app.heimkino.data.isPairingCode
+import app.heimkino.data.loadProfiles
 import app.heimkino.data.pairToken
 import app.heimkino.data.serverInfo
-import app.heimkino.rememberConfig
 import kotlinx.coroutines.launch
 
+/** Servers (add, edit, remove, switch) and a few facts about the app. */
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onProfiles: () -> Unit = {}) {
     val app = LocalApp.current
-    val saved = rememberConfig()
+    val state by app.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val servers = state?.servers.orEmpty()
+    val active = state?.active
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
 
-    var draft by remember(saved.deviceId) { mutableStateOf(saved) }
+    // null = list; a ServerConfig (id blank for a new one) = editor.
+    var editing by remember { mutableStateOf<ServerConfig?>(if (servers.isEmpty() && state != null) ServerConfig() else null) }
+    var confirmDelete by remember { mutableStateOf<String?>(null) }
+
+    val edit = editing
+    if (edit != null) {
+        BackHandler { editing = null }
+        val firstServer = remember(edit) { servers.isEmpty() }
+        ServerEditor(edit, onCancel = { editing = null }) { saved ->
+            editing = null
+            when {
+                // First server: back to the start screen, which asks "Wer schaut?" by itself when needed.
+                firstServer -> onBack()
+                // Another shared server: go straight to "Wer schaut?".
+                saved.shared && saved.profileKey.isBlank() -> onProfiles()
+            }
+        }
+        return
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 32.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
+            IconButton(onClick = onBack, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück") }
+            Text("Einstellungen", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            Wordmark(Modifier.padding(end = 16.dp), height = 18.dp)
+        }
+
+        SettingsCard("Server", "Jeder Server hat eigene Profile, eigenen Fortschritt und eigene Bibliotheken. Tippe auf einen Server, um zu ihm zu wechseln.") {
+            servers.forEachIndexed { i, s ->
+                ServerRow(
+                    s,
+                    active = s.id == active?.id,
+                    modifier = if (i == 0) Modifier.tvInitialFocus() else Modifier,
+                    onSelect = { scope.launch { app.activate(s.id) } },
+                    onEdit = { editing = s },
+                    onDelete = { confirmDelete = s.id },
+                )
+                if (confirmDelete == s.id) {
+                    Row(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("„${s.displayName}“ entfernen?", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        SecondaryButton("Abbrechen", null) { confirmDelete = null }
+                        PrimaryButton("Entfernen", Icons.Rounded.Delete) {
+                            confirmDelete = null
+                            scope.launch { app.removeServer(s.id) }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            SecondaryButton("Server hinzufügen", Icons.Rounded.Add, Modifier.fillMaxWidth()) { editing = ServerConfig() }
+        }
+
+        if (active != null && active.shared && active.hasServer) {
+            SettingsCard("Profil", if (active.profileName.isBlank()) "Noch kein Profil gewählt" else "Auf „${active.displayName}“ schaut gerade ${active.profileName}.") {
+                SecondaryButton("Profil wechseln", Icons.Rounded.SwitchAccount, Modifier.fillMaxWidth(), onClick = onProfiles)
+            }
+        }
+
+        Text(
+            "Keine Konten, keine Cloud, kein Tracking. Die App spricht nur mit deinen eigenen Servern; was du schaust, " +
+                "speichert der Server pro Profil. Für unterwegs: Tailscale/WireGuard statt offener Ports.\n" +
+                "CINX $version · Gerätename: ${app.deviceName}",
+            style = MaterialTheme.typography.bodySmall,
+            color = HK.Muted,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).navigationBarsPadding(),
+        )
+    }
+}
+
+@Composable
+private fun ServerRow(s: ServerConfig, active: Boolean, modifier: Modifier, onSelect: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier
+                .weight(1f)
+                .focusRing(RoundedCornerShape(10.dp), zoom = 1.02f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (active) HK.Accent.copy(alpha = 0.12f) else HK.Surface2)
+                .border(1.dp, if (active) HK.Accent.copy(alpha = 0.6f) else HK.Line, RoundedCornerShape(10.dp))
+                .clickable(onClick = onSelect)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (active) Icons.Rounded.CheckCircle else Icons.Rounded.Dns, null, tint = if (active) HK.Accent else HK.Muted)
+            Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                Text(s.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val sub = listOfNotNull(
+                    s.serverUrl.trim(),
+                    s.profileName.takeIf { it.isNotBlank() }?.let { "Profil: $it" + if (!s.shared) " (fest)" else "" },
+                    if (active) "aktiv" else null,
+                ).joinToString(" · ")
+                Text(sub, style = MaterialTheme.typography.bodySmall, color = HK.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (s.profileName.isNotBlank()) Avatar(s.profileName, s.profileColor, 28.dp)
+        }
+        IconButton(onClick = onEdit, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.Rounded.Edit, "Bearbeiten") }
+        IconButton(onClick = onDelete, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.Rounded.Delete, "Entfernen", tint = HK.Danger) }
+    }
+}
+
+/** Add or edit a server: name, address, pairing code (or token). Pairs and tests before saving. */
+@Composable
+private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (ServerConfig) -> Unit) {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    val isNew = initial.id.isBlank()
+    var name by remember { mutableStateOf(initial.name) }
+    var url by remember { mutableStateOf(initial.serverUrl) }
+    var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var busy by remember { mutableStateOf(false) }
 
-    fun connect(thenBack: Boolean) {
+    fun save() {
+        if (busy) return
         scope.launch {
+            busy = true
             status = true to "Verbinde …"
             runCatching {
-                // A 6-digit pairing code is exchanged once for the real token.
-                if (isPairingCode(draft.token)) draft = draft.copy(token = pairToken(draft.serverUrl, draft.token))
-                serverInfo(draft.serverUrl, draft.token)
-            }
-                .onSuccess { info ->
-                    val c = draft.copy(radarr = info.radarr, sonarr = info.sonarr, sab = info.sab)
-                    draft = c
-                    app.save(c)
-                    Library.invalidate()
+                var token = initial.token
+                val sameServer = url.trim().trimEnd('/') == initial.serverUrl.trim().trimEnd('/')
+                when {
+                    // A 6-digit pairing code is exchanged once for this device's own token.
+                    isPairingCode(code) -> token = pairToken(url, code, app.deviceName)
+                    code.isNotBlank() -> token = code.trim()
+                    !sameServer || token.isBlank() -> error("Gib den Kopplungscode ein (im Browser unter http://SERVER-IP:8787/admin).")
+                }
+                val keepProfile = sameServer && token == initial.token
+                val draft = initial.copy(
+                    name = name.trim().ifBlank { hostOf(url) },
+                    serverUrl = url.trim(),
+                    token = token,
+                    profileKey = if (keepProfile) initial.profileKey else "",
+                    profileId = if (keepProfile) initial.profileId else "",
+                    profileName = if (keepProfile) initial.profileName else "",
+                    profileColor = if (keepProfile) initial.profileColor else "",
+                )
+                // /api/profiles works before a profile is chosen and proves the token is valid.
+                val profiles = loadProfiles(draft)
+                val info = if (profiles.required && !keepProfile) null else runCatching { serverInfo(draft) }.getOrNull()
+                Triple(draft, profiles, info)
+            }.onSuccess { (draft, profiles, info) ->
+                val c = draft.copy(
+                    radarr = info?.radarr ?: draft.radarr, sonarr = info?.sonarr ?: draft.sonarr, sab = info?.sab ?: draft.sab,
+                    shared = profiles.shared,
+                )
+                app.saveServer(c, activate = true)
+                Library.invalidate()
+                status = true to if (info != null) {
                     val parts = listOf("Radarr" to info.radarr, "Sonarr" to info.sonarr, "SABnzbd" to info.sab)
                         .joinToString("  ") { (n, ok) -> if (ok) "$n ✓" else "$n –" }
-                    val hw = if (info.hwaccel == "none") "Software" else info.hwaccel.uppercase()
-                    status = true to "Verbunden (Server ${info.version}). $parts · Umwandlung: $hw"
-                    if (thenBack) onBack()
+                    "Verbunden (Server ${info.version}). $parts"
+                } else {
+                    "Verbunden. Wähle jetzt, wer schaut."
                 }
-                .onFailure { status = false to (it.message ?: "Fehler") }
+                busy = false
+                onSaved(c)
+            }.onFailure {
+                busy = false
+                status = false to (it.message ?: "Fehler")
+            }
         }
     }
 
@@ -86,58 +251,43 @@ fun SettingsScreen(onBack: () -> Unit) {
             .padding(bottom = 32.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück") }
-            Text("Einstellungen", style = MaterialTheme.typography.headlineSmall)
+            IconButton(onClick = onCancel, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück") }
+            Text(if (isNew) "Server hinzufügen" else "Server bearbeiten", style = MaterialTheme.typography.headlineSmall)
         }
-
-        Card("Heimkino-Server", "Läuft als Container auf deinem NAS. Den Kopplungscode erzeugst du im Browser unter http://SERVER-IP:8787/admin") {
-            Field("Server-Adresse", draft.serverUrl, "http://192.168.1.10:8787") { draft = draft.copy(serverUrl = it) }
+        SettingsCard(
+            "CINX-Server",
+            "Läuft als Container auf deinem NAS. Den Kopplungscode erzeugst du im Browser unter http://SERVER-IP:8787/admin",
+        ) {
+            Field("Server-Adresse", url, "http://192.168.1.10:8787", initialFocus = true) { url = it }
+            Field("Name (optional)", name, if (url.isNotBlank()) hostOf(url) else "z.B. Wohnzimmer-NAS", keyboard = KeyboardType.Text) { name = it }
             Field(
-                "Kopplungscode oder Token",
-                draft.token,
+                if (isNew) "Kopplungscode" else "Neuer Kopplungscode (optional)",
+                code,
                 "6-stelliger Code",
-                secret = !isPairingCode(draft.token) && draft.token.length > 8,
+                secret = !isPairingCode(code) && code.length > 8,
                 keyboard = KeyboardType.Number,
-            ) { draft = draft.copy(token = it) }
-            TextButton(onClick = { connect(thenBack = false) }) { Text("Verbindung testen", color = HK.Accent) }
+            ) { code = it }
             StatusLine(status)
         }
-
-        Card("Profil", "Nur für die Begrüssung auf der Startseite") {
-            Field("Name", draft.profileName, "z.B. Alex", keyboard = KeyboardType.Text) { draft = draft.copy(profileName = it) }
-        }
-
-        Text(
-            "Keine Konten, keine Cloud, kein Tracking. Die App spricht nur mit deinem eigenen Server; " +
-                "was du schaust, wird nur auf diesem Gerät gespeichert. Für unterwegs: Tailscale/WireGuard statt offener Ports.",
-            style = MaterialTheme.typography.bodySmall,
-            color = HK.Muted,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-
-        PrimaryButton(
-            "Speichern",
-            null,
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
-            enabled = draft.serverUrl.isNotBlank() && draft.token.isNotBlank(),
-        ) { connect(thenBack = true) }
-        if (saved.hasServer) {
-            Spacer(Modifier.height(8.dp))
-            SecondaryButton("Server trennen", null, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                val c = ServerConfig(deviceId = saved.deviceId, profileName = saved.profileName)
-                draft = c
-                status = null
-                scope.launch { app.save(c); Library.invalidate() }
-            }
+        Row(Modifier.padding(horizontal = 16.dp).navigationBarsPadding(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SecondaryButton("Abbrechen", null, Modifier.weight(1f), onClick = onCancel)
+            PrimaryButton(
+                if (busy) "Verbinde …" else "Verbinden",
+                null,
+                Modifier.weight(1f),
+                // Stays enabled while busy so the D-pad focus does not jump away.
+                enabled = url.isNotBlank() && (code.isNotBlank() || !isNew),
+            ) { if (!busy) save() }
         }
     }
 }
 
 @Composable
-private fun Card(title: String, subtitle: String, content: @Composable () -> Unit) {
+private fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
     Column(
         Modifier
             .padding(16.dp)
+            .widthIn(max = 900.dp)
             .fillMaxWidth()
             .background(HK.Surface, RoundedCornerShape(12.dp))
             .padding(16.dp),
@@ -156,6 +306,7 @@ private fun Field(
     hint: String,
     secret: Boolean = false,
     keyboard: KeyboardType = KeyboardType.Uri,
+    initialFocus: Boolean = false,
     onChange: (String) -> Unit,
 ) {
     val tv = rememberTvField()
@@ -168,7 +319,7 @@ private fun Field(
         singleLine = true,
         visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboard),
-        modifier = Modifier.fillMaxWidth().tvField(tv),
+        modifier = Modifier.fillMaxWidth().then(if (initialFocus) Modifier.tvInitialFocus() else Modifier).tvField(tv),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = HK.Accent,
             unfocusedBorderColor = HK.Line,

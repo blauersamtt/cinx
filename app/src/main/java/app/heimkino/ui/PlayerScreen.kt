@@ -52,7 +52,12 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import android.net.Uri
+import androidx.media3.common.TrackSelectionOverride
 import app.heimkino.LocalApp
+import app.heimkino.PlayChoice
+import app.heimkino.data.label
+import app.heimkino.data.unreachableText
 import app.heimkino.data.Kind
 import app.heimkino.data.Library
 import app.heimkino.data.Media
@@ -70,7 +75,8 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 /**
  * Direct play first: the original file straight from the NAS, decoded on the phone. Audio formats Android
  * cannot decode itself (DTS, TrueHD, ...) are handled by the bundled FFmpeg audio decoder. Only if the phone
- * still cannot play the file, switch once to a live transcode by the Heimkino server (H.264/AAC over HLS).
+ * still cannot play the file, switch once to a live transcode by the CINX server (H.264/AAC over HLS).
+ * The audio track and subtitle chosen on the detail page are used for both; progress goes to the server.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -78,8 +84,17 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
     val cfg = rememberConfig()
     val app = LocalApp.current
     val context = LocalContext.current
-    val lib = remember(cfg) { Library(cfg) }
+    val lib = remember { Library(cfg) }
     val session = remember { UUID.randomUUID().toString().replace("-", "") }
+    // Picked on the detail page; "von vorne" is a one-shot flag.
+    val initialChoice = remember(id) {
+        val c = app.playChoices[id]
+        if (c?.fromStart == true) app.playChoices[id] = c.copy(fromStart = false)
+        c
+    }
+    var choice by remember { mutableStateOf(initialChoice) }
+    var audioApplied by remember { mutableStateOf(false) }
+    var subApplied by remember { mutableStateOf(false) }
 
     var item by remember { mutableStateOf<Media?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -97,11 +112,42 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .build()
             .apply {
-                // Bei Direktwiedergabe die Tonspur in der Gerätesprache bevorzugen.
+                // Bei Direktwiedergabe die gewählte Tonspur bzw. die Gerätesprache bevorzugen.
+                val c = initialChoice
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setPreferredAudioLanguages(java.util.Locale.getDefault().language)
+                    .setPreferredAudioLanguages(*listOf(c?.audioLang.orEmpty(), java.util.Locale.getDefault().language).filter { it.isNotBlank() && it != "und" }.toTypedArray())
+                    .apply {
+                        if (c?.subId != null || c?.subLang?.isNotBlank() == true) {
+                            setPreferredTextLanguages(*listOf(c.subLang).filter { it.isNotBlank() && it != "und" }.toTypedArray())
+                            setIgnoredTextSelectionFlags(0)
+                        } else {
+                            // Untertitel "Aus": only forced subtitles may show up by themselves.
+                            setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        }
+                    }
                     .build()
             }
+    }
+
+    fun mediaItem(uri: String, hls: Boolean): MediaItem {
+        val m = item
+        val c = choice
+        val b = MediaItem.Builder().setUri(uri)
+        if (hls) b.setMimeType(MimeTypes.APPLICATION_M3U8)
+        if (m != null && c?.subId != null) {
+            b.setSubtitleConfigurations(
+                listOf(
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(lib.subsUrl(m.kind, m.id, c.subId)))
+                        .setMimeType(MimeTypes.TEXT_VTT)
+                        .setLanguage(c.subLang.takeIf { it.isNotBlank() && it != "und" })
+                        .setLabel(c.subLabel.ifBlank { "Untertitel" })
+                        .setId("cinx-${c.subId}")
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .build(),
+                ),
+            )
+        }
+        return b.build()
     }
 
     // Landscape + immersive while the player is open.
@@ -126,12 +172,15 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
     fun durationMs(m: Media?): Long =
         player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: ((m?.runtimeMin ?: 0) * 60_000L)
 
+    var lastSaved by remember { mutableStateOf(-1L) }
     fun saveProgress() {
         val m = item ?: return
         val pos = player.currentPosition
         val dur = durationMs(m)
         if (pos < 5_000 && !player.isPlaying) return
-        app.scope.launch { app.progressStore.update(m, pos, dur) }
+        if (kotlin.math.abs(pos - lastSaved) < 2_000) return
+        lastSaved = pos
+        app.report(m, pos, dur)
     }
 
     fun switchToHls() {
@@ -141,10 +190,8 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
         val pos = player.currentPosition.coerceAtLeast(startMs)
         // Release the decoders of the failed direct-play attempt before loading the HLS stream.
         player.stop()
-        player.setMediaItem(
-            MediaItem.Builder().setUri(lib.hlsUrl(m.kind, m.id, session)).setMimeType(MimeTypes.APPLICATION_M3U8).build(),
-            pos,
-        )
+        subApplied = false
+        player.setMediaItem(mediaItem(lib.hlsUrl(m.kind, m.id, session, choice?.audio), hls = true), pos)
         player.prepare()
         player.play()
     }
@@ -155,7 +202,46 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
             val eps = lib.episodes(m.seriesId)
             eps.drop(eps.indexOfFirst { it.id == m.id } + 1).firstOrNull { it.playable && it.season > 0 }
         }.getOrNull()
-        if (next != null) onPlayNext(next.key) else onExit()
+        if (next != null) {
+            val c = choice
+            if (c != null) app.playChoices[next.key] = PlayChoice(audioLang = c.audioLang, subLang = if (c.subId != null) c.subLang else "")
+            onPlayNext(next.key)
+        } else onExit()
+    }
+
+    /**
+     * Direct play: select the audio stream picked on the detail page (n-th audio track of the file) and make sure
+     * the side-loaded subtitle is the one shown. HLS already carries only the chosen audio (?audio=).
+     */
+    fun applyChoice(tracks: Tracks) {
+        val c = choice ?: return
+        var params = player.trackSelectionParameters
+        var changed = false
+        if (!audioApplied && !usingHls && c.audio != null) {
+            val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            if (audioGroups.isNotEmpty()) {
+                audioApplied = true
+                val g = audioGroups.getOrNull(c.audio)
+                    ?: audioGroups.firstOrNull { c.audioLang.isNotBlank() && it.getTrackFormat(0).language?.startsWith(c.audioLang.take(2)) == true }
+                if (g != null && g.isSupported) {
+                    params = params.buildUpon().setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+                    changed = true
+                }
+            }
+        }
+        if (!subApplied && c.subId != null) {
+            val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+            val g = textGroups.firstOrNull { grp -> grp.getTrackFormat(0).id?.endsWith("cinx-${c.subId}") == true }
+            if (g != null) {
+                subApplied = true
+                if (!g.isSelected) {
+                    params = params.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+                    changed = true
+                }
+            }
+        }
+        if (changed) player.trackSelectionParameters = params
     }
 
     var ended by remember { mutableStateOf(false) }
@@ -178,10 +264,12 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
                     player.play()
                     return
                 }
-                errorText = "Wiedergabe fehlgeschlagen: ${error.errorCodeName}\n${error.cause?.message.orEmpty()}"
+                errorText = if (isNetworkError(error)) unreachableText(cfg.base)
+                else "Wiedergabe fehlgeschlagen: ${error.errorCodeName}\n${error.cause?.message.orEmpty()}"
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                applyChoice(tracks)
                 if (usingHls) return
                 fun unsupported(type: Int): Boolean {
                     val groups = tracks.groups.filter { it.type == type }
@@ -205,7 +293,7 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
     LaunchedEffect(ended) {
         val m = item ?: return@LaunchedEffect
         if (!ended) return@LaunchedEffect
-        app.progressStore.update(m, durationMs(m), durationMs(m))
+        app.report(m, durationMs(m), durationMs(m), watched = true)
         playNext(m)
     }
 
@@ -214,14 +302,22 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
             errorText = "Titel konnte nicht geladen werden: ${it.message}"; return@LaunchedEffect
         }
         item = loaded
+        // Next episode: keep the subtitle language of the previous one.
+        val c = choice
+        if (c != null && c.subId == null && c.subLang.isNotBlank()) {
+            val probe = runCatching { lib.probe(loaded.kind, loaded.id) }.getOrNull()
+            val match = probe?.subtitles?.firstOrNull { s -> s.text && s.language == c.subLang && !s.forced }
+            choice = c.copy(subId = match?.id, subLabel = match?.label().orEmpty())
+        }
+        app.refreshProgress()
         val saved = app.progress.value[loaded.key]
-        startMs = if (saved?.resumable == true) saved.positionMs else 0L
-        player.setMediaItem(MediaItem.fromUri(lib.streamUrl(loaded.kind, loaded.id)), startMs)
+        startMs = if (saved?.resumable == true && initialChoice?.fromStart != true) saved.positionMs else 0L
+        player.setMediaItem(mediaItem(lib.streamUrl(loaded.kind, loaded.id), hls = false), startMs)
         player.prepare()
         player.playWhenReady = true
-        // Keep "continue watching" current (locally on this phone).
+        // Keep "Weiterschauen" current on the server (throttled).
         while (true) {
-            delay(10_000)
+            delay(12_000)
             if (player.isPlaying) saveProgress()
         }
     }
@@ -324,4 +420,16 @@ object PlayerKeys {
 private object PlayerOrientation {
     var open = 0
     var previous: Int? = null
+}
+
+/** Connection problems (server off, other network) as opposed to decoder or format errors. */
+private fun isNetworkError(e: Throwable): Boolean {
+    var c: Throwable? = e
+    while (c != null) {
+        if (c is java.net.ConnectException || c is java.net.SocketTimeoutException || c is java.net.UnknownHostException ||
+            c is java.net.NoRouteToHostException
+        ) return true
+        c = c.cause
+    }
+    return false
 }

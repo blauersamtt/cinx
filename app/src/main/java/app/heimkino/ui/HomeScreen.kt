@@ -50,7 +50,23 @@ import app.heimkino.data.Kind
 import app.heimkino.data.Library
 import app.heimkino.data.Media
 import app.heimkino.data.Progress
+import app.heimkino.LocalApp
+import app.heimkino.data.isUnreachable
 import app.heimkino.rememberConfig
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.SwitchAccount
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import app.heimkino.rememberProgress
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
@@ -67,19 +83,24 @@ private data class Tile(val key: String, val image: String?, val title: String, 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(onOpen: (String) -> Unit, onPlay: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit) {
+fun HomeScreen(onOpen: (String) -> Unit, onPlay: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit, onProfiles: () -> Unit) {
     val cfg = rememberConfig()
+    val app = LocalApp.current
     if (!cfg.hasServer) {
-        CenterMessage(
-            "Willkommen bei Heimkino",
-            "Verbinde deinen Heimkino-Server auf dem NAS. Filme und Serien kommen dann direkt aus deinem Ordner, ganz ohne Plex.",
-            "Server einrichten",
-            onSettings,
-        )
+        Box(Modifier.fillMaxSize()) {
+            CenterMessage(
+                "Willkommen bei CINX",
+                "Verbinde deinen CINX-Server auf dem NAS. Filme und Serien kommen dann direkt aus deinem Ordner, ganz ohne Plex.",
+                "Server einrichten",
+                onSettings,
+            )
+            Wordmark(Modifier.statusBarsPadding().padding(20.dp), height = 26.dp)
+        }
         return
     }
-    val lib = remember(cfg) { Library(cfg) }
+    val lib = remember(cfg.base, cfg.token, cfg.profileKey, cfg.radarr, cfg.sonarr) { Library(cfg) }
     val progress = rememberProgress()
+    LaunchedEffect(lib) { app.refreshProgress() }
     var data by remember { mutableStateOf<HomeData?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -116,22 +137,38 @@ fun HomeScreen(onOpen: (String) -> Unit, onPlay: (String) -> Unit, onSearch: () 
             finishedPerSeries.map { last ->
                 async {
                     runCatching {
-                        lib.episodes(last.seriesId).firstOrNull { e ->
-                            e.playable && e.season > 0 && (e.season > last.season || (e.season == last.season && e.episode > last.episode)) &&
-                                progress[e.key]?.watched != true
-                        }
+                        val eps = lib.episodes(last.seriesId)
+                        val idx = eps.indexOfFirst { it.id == last.id }
+                        eps.drop(idx + 1).firstOrNull { e -> e.playable && e.season > 0 && progress[e.key]?.watched != true }
                     }.getOrNull()
                 }
             }.awaitAll().filterNotNull()
         }
     }
+    // Episode labels (S1:F2) for "Weiterschauen": the server only stores titles.
+    var episodeInfo by remember { mutableStateOf<Map<String, Media>>(emptyMap()) }
+    val resumingSeries = remember(progress) { progress.values.filter { it.isEpisode && it.resumable && it.seriesId > 0 }.map { it.seriesId }.distinct() }
+    LaunchedEffect(lib, resumingSeries) {
+        episodeInfo = coroutineScope {
+            resumingSeries.map { id -> async { runCatching { lib.episodes(id) }.getOrDefault(emptyList()) } }.awaitAll()
+                .flatten().associateBy { it.key }
+        }
+    }
 
     val d = data
     when {
-        d == null && error != null -> CenterMessage("Server nicht erreichbar", error!!, "Erneut versuchen") { reload++ }
+        d == null && error != null -> Box(Modifier.fillMaxSize()) {
+            CenterMessage(if (isUnreachable(error)) "Keine Verbindung" else "Konnte nicht laden", error!!, "Erneut versuchen") { reload++ }
+            Row(Modifier.statusBarsPadding().fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Wordmark(Modifier.weight(1f), height = 22.dp)
+                ProfileMenuButton(onProfiles, onSettings)
+            }
+        }
         d == null -> LoadingBox()
-        else -> PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; reload++ }) {
-            HomeContent(lib, cfg.profileName, d, progress, nextUp, filter, { filter = it }, onOpen, onPlay, onSearch, onSettings)
+        // No pull-to-refresh on a TV: D-pad scrolling at the top would trigger its indicator.
+        app.isTv -> HomeContent(lib, d, progress, episodeInfo, nextUp, filter, { filter = it }, onOpen, onPlay, onSearch, onSettings, onProfiles)
+        else -> PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; reload++; app.scope.launch { app.refreshProgress() } }) {
+            HomeContent(lib, d, progress, episodeInfo, nextUp, filter, { filter = it }, onOpen, onPlay, onSearch, onSettings, onProfiles)
         }
     }
 }
@@ -139,9 +176,9 @@ fun HomeScreen(onOpen: (String) -> Unit, onPlay: (String) -> Unit, onSearch: () 
 @Composable
 private fun HomeContent(
     lib: Library,
-    userName: String,
     d: HomeData,
     progress: Map<String, Progress>,
+    episodeInfo: Map<String, Media>,
     nextUp: List<Media>,
     filter: Filter,
     setFilter: (Filter) -> Unit,
@@ -149,6 +186,7 @@ private fun HomeContent(
     onPlay: (String) -> Unit,
     onSearch: () -> Unit,
     onSettings: () -> Unit,
+    onProfiles: () -> Unit,
 ) {
     val movies = if (filter == Filter.Series) emptyList() else d.movies
     val series = if (filter == Filter.Movies) emptyList() else d.series
@@ -175,29 +213,27 @@ private fun HomeContent(
         .take(15)
         .map { p ->
             if (p.isEpisode) {
-                Tile(p.key, lib.episodeThumb(p.id), p.seriesTitle.ifBlank { p.title }, "S${p.season}:F${p.episode} · ${p.title}", p.fraction)
+                val e = episodeInfo[p.key]
+                val label = e?.let { "${it.episodeLabel} · ${it.title}" } ?: p.title
+                Tile(p.key, lib.episodeThumb(p.id), p.seriesTitle.ifBlank { e?.seriesTitle ?: p.title }, label, p.fraction)
             } else {
                 val m = byKey[p.key]
-                Tile(p.key, m?.backdrop ?: m?.poster, p.title, remaining(p), p.fraction)
+                Tile(p.key, m?.backdrop ?: m?.poster ?: lib.movieThumb(p.id), p.title, remaining(p), p.fraction)
             }
         }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
             Column(
-                Modifier.background(Brush.verticalGradient(listOf(Color(0xFF2A2620), HK.Bg))),
+                Modifier.background(Brush.verticalGradient(listOf(Color(0xFF2A1810), HK.Bg))),
             ) {
                 Row(
-                    Modifier.statusBarsPadding().fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
+                    Modifier.statusBarsPadding().fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        if (userName.isNotBlank()) "Für $userName" else "Heimkino",
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onSearch) { Icon(Icons.Rounded.Search, "Suchen") }
-                    IconButton(onClick = onSettings) { Icon(Icons.Rounded.Settings, "Einstellungen") }
+                    Wordmark(Modifier.weight(1f), height = 22.dp)
+                    IconButton(onClick = onSearch, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.Rounded.Search, "Suchen") }
+                    ProfileMenuButton(onProfiles, onSettings)
                 }
                 Row(
                     Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -261,8 +297,73 @@ private fun HomeContent(
 
 private fun remaining(p: Progress): String? {
     if (p.durationMs <= 0) return null
-    val min = ((p.durationMs - p.positionMs) / 60_000).coerceAtLeast(1)
-    return "Noch $min Min."
+    return "Noch ${p.remainingMin} Min."
+}
+
+/**
+ * The profile avatar in the top bar. Opens a menu: switch profile (shared devices), switch server, settings.
+ * Long-press works too.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun ProfileMenuButton(onProfiles: () -> Unit, onSettings: () -> Unit) {
+    val app = LocalApp.current
+    val cfg = rememberConfig()
+    val state by app.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier
+                .padding(4.dp)
+                .focusRing(CircleShape, 1.1f)
+                .clip(CircleShape)
+                .combinedClickable(onClick = { open = true }, onLongClick = { open = true }, onClickLabel = "Profil und Server"),
+        ) {
+            if (cfg.profileName.isNotBlank()) {
+                Avatar(cfg.profileName, cfg.profileColor, 36.dp)
+            } else {
+                Box(Modifier.size(36.dp).clip(CircleShape).background(HK.Surface2), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Person, "Profil", tint = HK.Text)
+                }
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = HK.Surface2) {
+            if (cfg.profileName.isNotBlank()) {
+                Text(
+                    cfg.profileName + if (cfg.kids) "  ·  Kinder" else "",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = HK.Muted,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            if (cfg.shared) {
+                DropdownMenuItem(
+                    text = { Text("Profil wechseln") },
+                    leadingIcon = { Icon(Icons.Rounded.SwitchAccount, null) },
+                    onClick = { open = false; onProfiles() },
+                )
+            }
+            val servers = state?.servers.orEmpty()
+            if (servers.size > 1) {
+                HorizontalDivider(color = HK.Line)
+                Text("Server", style = MaterialTheme.typography.labelMedium, color = HK.Muted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                servers.forEach { s ->
+                    DropdownMenuItem(
+                        text = { Text(s.displayName) },
+                        leadingIcon = { Icon(if (s.id == cfg.id) Icons.Rounded.CheckCircle else Icons.Rounded.Dns, null, tint = if (s.id == cfg.id) HK.Accent else HK.Muted) },
+                        onClick = { open = false; if (s.id != cfg.id) scope.launch { app.activate(s.id) } },
+                    )
+                }
+            }
+            HorizontalDivider(color = HK.Line)
+            DropdownMenuItem(
+                text = { Text(if (servers.size > 1) "Server & Einstellungen" else "Einstellungen") },
+                leadingIcon = { Icon(Icons.Rounded.Settings, null) },
+                onClick = { open = false; onSettings() },
+            )
+        }
+    }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.posterRow(
