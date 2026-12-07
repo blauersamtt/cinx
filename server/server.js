@@ -14,7 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 
-const VERSION = '0.3.1';
+const VERSION = '0.3.2';
 const env = (k, d = '') => (process.env[k] ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -701,6 +701,9 @@ function arrProxy(req, res, kind, rest) {
   const base = kind === 'radarr' ? S.radarrUrl : S.sonarrUrl;
   const key = kind === 'radarr' ? S.radarrKey : S.sonarrKey;
   if (!key) throw new HttpError(503, `${kind} ist nicht eingerichtet`);
+  // Artwork: /MediaCover/... needs a UI login in current Radarr/Sonarr (redirects to /login); the API route
+  // serves the same files and accepts the API key.
+  if (rest.startsWith('/MediaCover/')) rest = '/api/v3/mediacover/' + rest.slice('/MediaCover/'.length);
   proxy(req, res, base, rest, { headers: { 'X-Api-Key': key } });
 }
 
