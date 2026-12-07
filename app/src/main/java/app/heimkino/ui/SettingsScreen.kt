@@ -55,6 +55,7 @@ import app.heimkino.data.ServerConfig
 import app.heimkino.data.hostOf
 import app.heimkino.data.isPairingCode
 import app.heimkino.data.loadProfiles
+import app.heimkino.data.normalizeServerUrl
 import app.heimkino.data.pairToken
 import app.heimkino.data.serverInfo
 import kotlinx.coroutines.launch
@@ -196,9 +197,10 @@ private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (
         scope.launch {
             busy = true
             status = true to "Verbinde …"
+            url = normalizeServerUrl(url)
             runCatching {
                 var token = initial.token
-                val sameServer = url.trim().trimEnd('/') == initial.serverUrl.trim().trimEnd('/')
+                val sameServer = url == normalizeServerUrl(initial.serverUrl)
                 when {
                     // A 6-digit pairing code is exchanged once for this device's own token.
                     isPairingCode(code) -> token = pairToken(url, code, app.deviceName)
@@ -208,7 +210,7 @@ private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (
                 val keepProfile = sameServer && token == initial.token
                 val draft = initial.copy(
                     name = name.trim().ifBlank { hostOf(url) },
-                    serverUrl = url.trim(),
+                    serverUrl = url,
                     token = token,
                     profileKey = if (keepProfile) initial.profileKey else "",
                     profileId = if (keepProfile) initial.profileId else "",

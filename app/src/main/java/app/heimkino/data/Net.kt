@@ -85,6 +85,17 @@ private fun errorText(body: String): String? =
 
 /** "Server nicht erreichbar …" for the usual network failures instead of raw exception text. */
 fun friendlyIo(e: Throwable, url: String): IOException {
+    // Android 17: no "local network" permission -> the system refuses the socket with EPERM.
+    var p: Throwable? = e
+    while (p != null) {
+        if (p.message?.contains("EPERM") == true || p.message?.contains("Operation not permitted") == true) {
+            return IOException(
+                "Android blockiert den Zugriff aufs Heimnetz. Erlaube CINX unter Einstellungen → Apps → CINX → " +
+                    "Berechtigungen → „Geräte in der Nähe / Lokales Netzwerk“ und versuche es erneut.", e,
+            )
+        }
+        p = p.cause
+    }
     var c: Throwable? = e
     while (c != null) {
         if (c is java.net.ConnectException || c is java.net.SocketTimeoutException || c is java.net.UnknownHostException ||
@@ -106,7 +117,20 @@ fun unreachableText(url: String): String {
 /** True for the message produced by [unreachableText]. */
 fun isUnreachable(message: String?) = message?.startsWith("Server nicht erreichbar") == true
 
-fun String.base(): String = trim().trimEnd('/')
+fun String.base(): String = normalizeServerUrl(this)
+
+/**
+ * What people type -> a usable address. "192.168.1.165:8787" gets "http://" in front, and
+ * "https://…:8787" becomes "http://", because the CINX container itself never speaks HTTPS
+ * (encryption comes from Tailscale or a reverse proxy on port 443).
+ */
+fun normalizeServerUrl(raw: String): String {
+    var u = raw.trim().trimEnd('/')
+    if (u.isEmpty()) return u
+    if (!u.contains("://")) u = "http://$u"
+    if (u.startsWith("https://", ignoreCase = true) && Regex(":8787(/|$)").containsMatchIn(u)) u = "http://" + u.substring(8)
+    return u
+}
 fun String.enc(): String = URLEncoder.encode(this, "UTF-8")
 
 /** Keeps only printable ASCII, because HTTP header values must not contain anything else. */

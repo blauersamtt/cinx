@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17+: needed for any connection into the home network (the NAS at 192.168.x.x).
+         Tailscale addresses (VPN) work without it. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <!-- Runs on phones, tablets and Android TV / Google TV: no touchscreen needed. -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
