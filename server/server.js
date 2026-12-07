@@ -949,7 +949,8 @@ async function serveFile(req, res, file, type, cache = 'no-store') {
 
 // Audio: downmix to stereo without clipping (loud 5.1 scenes otherwise distort) and fill gaps in the source's
 // audio timestamps with silence instead of letting the encoder drift (both sound "robotic" or crackly).
-const AUDIO_ARGS = ['-af', 'aresample=async=1:min_hard_comp=0.100:first_pts=0:ocl=stereo:rematrix_maxval=1.0',
+// (No 'ocl' option: newer ffmpeg versions removed it, '-ac 2' does the downmix.)
+const AUDIO_ARGS = ['-af', 'aresample=async=1:min_hard_comp=0.100:first_pts=0:rematrix_maxval=1.0',
   '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '192k'];
 
 function hwArgs(useHw) {
@@ -1106,28 +1107,45 @@ setInterval(() => {
 
 // Browsers: one fragmented MP4 stream from position t. Seeking = new request with a new t.
 // Plays in every browser without extra libraries. Direct play is used when the browser can handle the file.
-function webStream(req, res, file, t, audio) {
+function webStream(req, res, file, t, audio, info, e) {
+  // H.264 (8 bit) that fits the size limit is passed through unchanged: only the audio is converted.
+  // That is many times faster than re-encoding, so the browser never runs dry (which sounds choppy/"robotic").
+  const v = (info?.streams || []).find((x) => x.codec_type === 'video' && !x.disposition?.attached_pic);
+  const copyVideo = v && v.codec_name === 'h264' && /^yuvj?420p$/.test(v.pix_fmt || '') && (v.height || 0) <= S.maxHeight;
   const run = (useHw) => {
-    const hw = hwArgs(useHw);
-    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...hw.input,
+    const hw = copyVideo ? { input: [], video: ['-c:v', 'copy'] } : hwArgs(useHw);
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-stats_period', '5', '-progress', 'pipe:2', ...hw.input,
       '-ss', String(t), '-i', file, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn',
-      ...hw.video, '-g', '48', ...AUDIO_ARGS,
+      ...hw.video, ...(copyVideo ? [] : ['-g', '48']), ...AUDIO_ARGS,
       '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'];
     const proc = spawn(BOOT.ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    let started = false; let errText = '';
-    proc.stderr.on('data', (d) => { errText = (errText + d).slice(-1000); });
+    let started = false; let errText = ''; let warned = false; const since = Date.now();
+    proc.stderr.on('data', (d) => {
+      for (const line of String(d).split('\n')) {
+        const sp = /^speed=\s*([\d.]+)x/.exec(line);
+        if (sp) {
+          const speed = Number(sp[1]);
+          if (e) e.speed = speed;
+          // Below real time the picture and sound stutter. Say so once, so it shows up in the log.
+          if (speed > 0 && speed < 1 && !warned && Date.now() - since > 20_000) {
+            warned = true;
+            log(`Umwandlung langsamer als Echtzeit (${speed}x) bei ${path.basename(file)} – Bild und Ton können stocken`);
+          }
+        } else if (line && !/^[a-z_]+=/.test(line)) errText = (errText + line + '\n').slice(-1000);
+      }
+    });
     proc.stdout.once('data', () => {
       started = true;
       res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
     });
     proc.stdout.on('data', (d) => res.write(d));
     proc.on('exit', (code) => {
-      if (!started && useHw && code) { log('Hardware-Umwandlung fehlgeschlagen, nutze CPU'); return run(false); }
+      if (!started && useHw && code && !copyVideo) { log('Hardware-Umwandlung fehlgeschlagen, nutze CPU'); return run(false); }
       if (!started) return send(res, 500, { error: `Umwandlung fehlgeschlagen: ${errText.trim().split('\n').pop()}` });
       res.end();
     });
     res.on('close', () => proc.kill('SIGKILL'));
-    log(`Web-Stream ${path.basename(file)} ab ${t}s (${useHw ? HW.mode : 'CPU'})`);
+    log(`Web-Stream ${path.basename(file)} ab ${t}s (${copyVideo ? 'Bild direkt, nur Ton umgewandelt' : useHw ? HW.mode : 'CPU'})`);
   };
   run(HW.mode !== 'none');
 }
@@ -1640,8 +1658,9 @@ async function handle(req, res) {
     res.on('close', () => { open = false; });
     e.live = () => open;
     e.stop = () => res.destroy();
-    probe(file).then((info) => { e.duration = Number(info.format?.duration || 0); }).catch(() => {});
-    return webStream(req, res, file, t, await audioChoice(url, m[1], m[2]));
+    const info = await probe(file).catch(() => null);
+    if (info) e.duration = Number(info.format?.duration || 0);
+    return webStream(req, res, file, t, await audioChoice(url, m[1], m[2]), info, e);
   }
   if ((m = /^\/thumb\/(movie|episode)\/(\d+)$/.exec(p))) {
     return thumbnail(m[1], m[2], url.searchParams.get('w'), res);
