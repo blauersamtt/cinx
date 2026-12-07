@@ -53,7 +53,7 @@ function ago(t) {
 const when = (t) => new Date(t).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const initials = (n) => (n || '?').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 const avatar = (u, cls = '') => el('div', { class: `avatar ${cls}`, style: { background: u.color || '#22222C' } }, initials(u.name));
-const poster = (e) => (e.kind === 'movie' ? `/radarr/MediaCover/${e.id}/poster-500.jpg` : `/thumb/episode/${e.id}?w=320`);
+const poster = (e) => (e.kind === 'movie' ? `/radarr/MediaCover/${e.id}/poster-500.jpg` : e.kind === 'audiobook' ? `/abs/cover/${encodeURIComponent(e.id)}?w=320` : `/thumb/episode/${e.id}?w=320`);
 const isDirect = (mode) => /direkt/i.test(mode || '');
 
 // ---------------------------------------------------------------- start, login
@@ -189,7 +189,7 @@ async function loadOverview() {
     tile('Arbeitsspeicher', `${Math.round((memUsed / st.mem.total) * 100)} %`, `${fmtBytes(memUsed)} von ${fmtBytes(st.mem.total)}`),
     tile('Profile & Geräte', `${st.users} · ${st.devices}`, 'Profile · Geräte'),
     tile('Läuft seit', ago(st.started).replace('vor ', ''), `Version ${st.version}`));
-  playingList($('ovPlaying'), list, { compact: true });
+  loadDashboard(list).catch((err) => console.warn(err));
 
   const lib = st.library;
   const box = $('ovLibrary');
@@ -225,6 +225,125 @@ async function loadOverview() {
     el('div', { class: 'kv' }, el('span', { class: 'muted' }, 'Dienste'),
       el('span', {}, dot(st.services.radarr), ' Radarr  ', dot(st.services.sonarr), ' Sonarr  ', dot(st.services.sab), ' SABnzbd')));
 }
+
+// ---------------------------------------------------------------- dashboard (charts)
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs = {}) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v);
+  return e;
+}
+const fmtRate = (b) => (b >= 1e6 ? `${(b * 8 / 1e6).toFixed(1)} Mbit/s` : b >= 1e3 ? `${Math.round(b * 8 / 1e3)} kbit/s` : `${Math.round(b * 8)} bit/s`);
+const dayName = (t) => new Date(t).toLocaleDateString('de-CH', { weekday: 'short' });
+const dayShort = (t) => new Date(t).toLocaleDateString('de-CH', { day: 'numeric', month: 'numeric' });
+
+// Line/area chart over time. series: [{ values, cls }], fmt formats the y axis.
+function timeChart(box, times, series, { max, fmt = (v) => String(v) } = {}) {
+  const W = Math.max(280, box.clientWidth || 600), H = box.clientHeight || 170, L = 52, B = 22, T = 8;
+  const all = series.flatMap((s) => s.values);
+  const top = max || Math.max(1, ...all) * 1.15;
+  const x = (i) => L + (times.length > 1 ? (i / (times.length - 1)) * (W - L - 6) : 0);
+  const y = (v) => T + (1 - Math.min(v, top) / top) * (H - T - B);
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chartsvg' });
+  for (let g = 0; g <= 3; g++) {
+    const v = (top / 3) * g;
+    svg.append(svgEl('line', { x1: L, x2: W, y1: y(v), y2: y(v), class: 'grid' }));
+    const tx = svgEl('text', { x: L - 6, y: y(v) + 4, class: 'axis', 'text-anchor': 'end' });
+    tx.textContent = fmt(v);
+    svg.append(tx);
+  }
+  if (times.length) {
+    [...new Set([0, Math.floor(times.length / 2), times.length - 1])].filter((i) => times.length > 2 || i === 0).forEach((i, n, arr) => {
+      const tx = svgEl('text', { x: x(i), y: H - 5, class: 'axis', 'text-anchor': n === 0 ? 'start' : n === arr.length - 1 ? 'end' : 'middle' });
+      tx.textContent = new Date(times[i]).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' });
+      svg.append(tx);
+    });
+  }
+  for (const s of series) {
+    if (!s.values.length) continue;
+    const pts = s.values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+    svg.append(svgEl('path', { d: `M${x(0)},${y(0)} L${pts.join(' L')} L${x(s.values.length - 1)},${y(0)} Z`, class: `area ${s.cls}` }));
+    svg.append(svgEl('path', { d: `M${pts.join(' L')}`, class: `line ${s.cls}` }));
+  }
+  if (!times.length) {
+    const tx = svgEl('text', { x: W / 2, y: H / 2, class: 'axis', 'text-anchor': 'middle' });
+    tx.textContent = 'Sammle Daten … (alle 10 Sekunden ein Wert)';
+    svg.append(tx);
+  }
+  box.replaceChildren(svg);
+}
+
+// Bar chart; bars: [{ label, parts: [{ v, cls }], title }]
+function barChart(box, bars, { every = 1 } = {}) {
+  const W = Math.max(280, box.clientWidth || 600), H = box.clientHeight || 170, L = 30, B = 22, T = 8;
+  const top = Math.max(1, ...bars.map((b) => b.parts.reduce((a, p) => a + p.v, 0)));
+  const step = (W - L) / Math.max(1, bars.length);
+  const bw = Math.max(3, step * 0.62);
+  const y = (v) => T + (1 - v / top) * (H - T - B);
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chartsvg' });
+  for (let g = 0; g <= 2; g++) {
+    const v = Math.round((top / 2) * g);
+    svg.append(svgEl('line', { x1: L, x2: W, y1: y(v), y2: y(v), class: 'grid' }));
+    const tx = svgEl('text', { x: L - 6, y: y(v) + 4, class: 'axis', 'text-anchor': 'end' });
+    tx.textContent = String(v);
+    svg.append(tx);
+  }
+  bars.forEach((b, i) => {
+    let acc = 0;
+    const cx = L + step * i + (step - bw) / 2;
+    const g = svgEl('g');
+    const t = svgEl('title');
+    t.textContent = b.title || b.label;
+    g.append(t);
+    for (const p of b.parts) {
+      if (!p.v) continue;
+      g.append(svgEl('rect', { x: cx, y: y(acc + p.v), width: bw, height: Math.max(1, y(acc) - y(acc + p.v)), rx: 2, class: `bx ${p.cls}` }));
+      acc += p.v;
+    }
+    svg.append(g);
+    if (i % every === 0 || i === bars.length - 1) {
+      const tx = svgEl('text', { x: cx + bw / 2, y: H - 5, class: 'axis', 'text-anchor': 'middle' });
+      tx.textContent = b.label;
+      svg.append(tx);
+    }
+  });
+  box.replaceChildren(svg);
+}
+
+function popularList(box, items) {
+  box.textContent = '';
+  if (!items.length) { box.append(el('p', { class: 'muted' }, 'Noch nichts geschaut.')); return; }
+  const most = items[0].plays || 1;
+  items.forEach((x, i) => {
+    box.append(el('div', { class: 'pop-row' },
+      el('span', { class: 'pop-rank' }, String(i + 1)),
+      el('div', { class: `pop-thumb ${x.kind}`, style: x.id ? { backgroundImage: `url("/${x.kind === 'series' ? 'sonarr' : 'radarr'}/MediaCover/${x.id}/poster-500.jpg")` } : {} }),
+      el('div', { class: 'pop-info' }, el('b', {}, x.title || '?'),
+        el('div', { class: 'muted small' }, `${x.plays} ${x.plays === 1 ? 'Wiedergabe' : 'Wiedergaben'} · ${x.users} ${x.users === 1 ? 'Profil' : 'Profile'}`),
+        bar(x.plays / most))));
+  });
+}
+
+async function loadDashboard(list) {
+  playingList($('dashPlaying'), list, { compact: true });
+  $('dashNow').textContent = list.length ? `${list.length} aktiv` : '';
+  const st = await api('/admin/api/stats');
+  const S = st.samples;
+  const times = S.map((s) => s.t);
+  timeChart($('chBand'), times, [{ values: S.map((s) => s.local), cls: 'a' }, { values: S.map((s) => s.remote), cls: 'b' }], { fmt: fmtRate });
+  timeChart($('chCpu'), times, [{ values: S.map((s) => s.cpu), cls: 'a' }, { values: S.map((s) => s.cpuApp), cls: 'b' }], { max: 100, fmt: (v) => `${Math.round(v)} %` });
+  timeChart($('chMem'), times, [{ values: S.map((s) => s.mem), cls: 'a' }], { max: 100, fmt: (v) => `${Math.round(v)} %` });
+  const last = S[S.length - 1];
+  $('memNow').textContent = last ? `CINX: ${fmtBytes(last.memApp)} · System: ${Math.round(last.mem)} % von ${fmtBytes(st.memTotal)}` : '';
+  barChart($('chUsers'), st.activeUsers.map((d) => ({ label: dayName(d.day), title: `${dayShort(d.day)}: ${d.users.join(', ') || 'niemand'}`, parts: [{ v: d.count, cls: 'a' }] })));
+  barChart($('chPlays'), st.plays.map((d) => ({ label: dayShort(d.day), title: `${dayShort(d.day)}: ${d.movie} Filme, ${d.episode} Folgen`, parts: [{ v: d.movie, cls: 'a' }, { v: d.episode, cls: 'b' }] })), { every: 5 });
+  popularList($('popMovies'), st.popular.movies);
+  popularList($('popSeries'), st.popular.series);
+}
+
+// Sidebar and card titles: <i data-ico="name"> becomes the matching line icon from icons.js.
+for (const i of document.querySelectorAll('i[data-ico]')) if (window.icon) i.replaceChildren(window.icon(i.dataset.ico));
 
 // ---------------------------------------------------------------- playing + history
 
@@ -417,6 +536,9 @@ const SERVICES = [
   { kind: 'radarr', name: 'Radarr', what: 'Filme', port: 7878, hint: 'Radarr → Settings → General → API Key' },
   { kind: 'sonarr', name: 'Sonarr', what: 'Serien', port: 8989, hint: 'Sonarr → Settings → General → API Key' },
   { kind: 'sab', name: 'SABnzbd', what: 'Downloads', port: 8080, hint: 'SABnzbd → Config → General → API Key' },
+  { kind: 'abs', name: 'Audiobookshelf', what: 'Hörbücher', port: 13378, hint: 'Audiobookshelf → Einstellungen → API-Schlüssel', keyLabel: 'API-Token' },
+  { kind: 'rmab', name: 'ReadMeABook', what: 'Hörbuch-Anfragen (optional)', port: 3030, hint: 'ReadMeABook → Profil → API Tokens (rmab_…)', keyLabel: 'API-Token' },
+  { kind: 'prowlarr', name: 'Prowlarr', what: 'Hörbuch-Suche ohne ReadMeABook (optional)', port: 9696, hint: 'Prowlarr → Settings → General → API Key' },
 ];
 
 function renderServices() {
@@ -428,7 +550,7 @@ function renderServices() {
     const url = el('input', { id: `${svc.kind}Url`, placeholder: `http://192.168.1.10:${svc.port}`, value: settings[`${svc.kind}Url`] || '', disabled: urlLocked });
     const key = el('input', {
       id: `${svc.kind}Key`, type: 'password', autocomplete: 'off', disabled: keyLocked,
-      placeholder: settings[`${svc.kind}Key`] ? '•••••••• gespeichert' : 'API-Key',
+      placeholder: settings[`${svc.kind}Key`] ? '•••••••• gespeichert' : svc.keyLabel || 'API-Key',
     });
     const status = el('div', { class: 'status' });
     const test = el('button', {

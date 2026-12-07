@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const env = (k, d = '') => (process.env[k] ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
@@ -50,6 +50,7 @@ const SEG = 6; // seconds per HLS segment
 const ENV_KEYS = {
   token: 'HEIMKINO_TOKEN', radarrUrl: 'RADARR_URL', radarrKey: 'RADARR_KEY', sonarrUrl: 'SONARR_URL',
   sonarrKey: 'SONARR_KEY', sabUrl: 'SAB_URL', sabKey: 'SAB_KEY', tmdbKey: 'TMDB_KEY', pathMap: 'PATH_MAP', hwaccel: 'HWACCEL', maxHeight: 'MAX_HEIGHT',
+  absUrl: 'ABS_URL', absKey: 'ABS_KEY', rmabUrl: 'RMAB_URL', rmabKey: 'RMAB_KEY', prowlarrUrl: 'PROWLARR_URL', prowlarrKey: 'PROWLARR_KEY',
 };
 const LOCKED = new Set();
 const S = loadSettings();
@@ -58,6 +59,7 @@ function loadSettings() {
   let s = {};
   try { s = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { /* first start */ }
   const defaults = { token: '', radarrUrl: '', radarrKey: '', sonarrUrl: '', sonarrKey: '', sabUrl: '', sabKey: '', tmdbKey: '',
+    absUrl: '', absKey: '', rmabUrl: '', rmabKey: '', prowlarrUrl: '', prowlarrKey: '',
     pathMap: [], autoMap: [], hwaccel: 'auto', maxHeight: 1080, adminHash: '', secret: '', users: [], devices: [] };
   s = { ...defaults, ...s };
   for (const [k, name] of Object.entries(ENV_KEYS)) {
@@ -95,6 +97,9 @@ const has = {
   sonarr: () => !!(S.sonarrUrl && S.sonarrKey),
   sab: () => !!(S.sabUrl && S.sabKey),
   tmdb: () => !!S.tmdbKey,
+  abs: () => !!(S.absUrl && S.absKey),
+  rmab: () => !!(S.rmabUrl && S.rmabKey),
+  prowlarr: () => !!(S.prowlarrUrl && S.prowlarrKey),
 };
 
 // ---------------------------------------------------------------- helpers
@@ -273,12 +278,14 @@ function saveProgressSoon() {
     fsp.writeFile(tmp, JSON.stringify(PROGRESS)).then(() => fsp.rename(tmp, PROGRESS_FILE)).catch((e) => log(`Fortschritt speichern: ${e.message}`));
   }, 5000);
 }
-const KEY_RE = /^(movie|episode):\d+$/;
+const KEY_RE = /^(movie|episode):\d+$|^audiobook:[A-Za-z0-9_-]{1,80}$/;
 function setProgress(userId, key, v) {
   if (!KEY_RE.test(key)) throw new HttpError(400, 'Ungültiger Schlüssel');
   const all = (PROGRESS[userId] ||= {});
   const pos = Math.max(0, Number(v.pos) || 0); const dur = Math.max(0, Number(v.dur) || 0);
-  let watched = v.watched === undefined ? (dur > 0 && pos >= dur * 0.92) : !!v.watched;
+  // Audiobooks only count as finished in the last 30 seconds (8% of a 12-hour book would be an hour).
+  const done = key.startsWith('audiobook:') ? dur - 30 : dur * 0.92;
+  let watched = v.watched === undefined ? (dur > 0 && pos >= done) : !!v.watched;
   if (v.watched === undefined && all[key]?.watched && pos < 60) watched = true; // keep "gesehen" while just peeking in
   all[key] = { pos: watched ? 0 : pos, dur: dur || all[key]?.dur || 0, watched, at: Number(v.at) || Date.now(),
     title: String(v.title || all[key]?.title || '').slice(0, 200), series: String(v.series || all[key]?.series || '').slice(0, 200),
@@ -865,6 +872,440 @@ function tvdbOf(tmdbId) {
   return cached(`tvdb:${tmdbId}`, 7 * 86400_000, async () => (await tmdbGet(`/tv/${tmdbId}/external_ids`)).tvdb_id || null);
 }
 
+// ---------------------------------------------------------------- trailers (YouTube)
+// Movies: Radarr's trailer id, otherwise TMDB. Series and single seasons: TMDB (needs the key).
+// German first, then English; real trailers before teasers. Cached for a day.
+
+function pickTrailer(lists) {
+  const all = lists.flatMap((l) => (l?.results || []).filter((v) => v.site === 'YouTube' && v.key));
+  const score = (v) => (v.type === 'Trailer' ? 0 : v.type === 'Teaser' ? 1 : 2) * 10 + (v.official ? 0 : 1);
+  const best = all.sort((a, b) => score(a) - score(b))[0];
+  return best ? { key: best.key, name: best.name, lang: best.iso_639_1 || '' } : null;
+}
+
+async function tmdbVideos(apiPath) {
+  const [de, en] = await Promise.all([
+    tmdbGet(apiPath, { language: 'de-DE' }).catch(() => null),
+    tmdbGet(apiPath, { language: 'en-US' }).catch(() => null),
+  ]);
+  return pickTrailer([de]) || pickTrailer([en]);
+}
+
+function trailerFor(kind, id, season) {
+  return cached(`trailer:${kind}:${id}:${season || ''}`, 86400_000, async () => {
+    if (kind === 'movie') {
+      const mv = await arrJson('radarr', `/api/v3/movie/${id}`);
+      if (S.tmdbKey && mv.tmdbId) {
+        const t = await tmdbVideos(`/movie/${mv.tmdbId}/videos`).catch(() => null);
+        if (t) return t;
+      }
+      return mv.youTubeTrailerId ? { key: mv.youTubeTrailerId, name: 'Trailer', lang: '' } : null;
+    }
+    if (!S.tmdbKey) return null;
+    const sr = await arrJson('sonarr', `/api/v3/series/${id}`);
+    let tmdbId = sr.tmdbId;
+    if (!tmdbId && sr.tvdbId) {
+      const f = await tmdbGet(`/find/${sr.tvdbId}`, { external_source: 'tvdb_id' }).catch(() => null);
+      tmdbId = f?.tv_results?.[0]?.id;
+    }
+    if (!tmdbId) return null;
+    if (season) {
+      const t = await tmdbVideos(`/tv/${tmdbId}/season/${season}/videos`).catch(() => null);
+      if (t) return { ...t, season: Number(season) };
+    }
+    return tmdbVideos(`/tv/${tmdbId}/videos`);
+  });
+}
+
+// ---------------------------------------------------------------- audiobooks
+// Audiobookshelf (library and audio), ReadMeABook (requests, "Seerr for audiobooks") and Prowlarr (fallback search).
+// Browsers only talk to CINX: the tokens stay here, covers and audio files are piped through (with Range support).
+// Listening progress lives in the normal progress store as "audiobook:<itemId>" (per profile).
+// Kids profiles (age limit set) only see books whose genres or tags look like children's books (kidsOk);
+// profiles with a limit of 12 or more also get young-adult books. Explicit books are never shown to them.
+
+const AUDIO_SERVICES = ['abs', 'rmab', 'prowlarr'];
+const AUDIO_NAMES = { abs: 'Audiobookshelf', rmab: 'ReadMeABook', prowlarr: 'Prowlarr' };
+const ABS_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const AB_REQUESTS = jsonStore('audiobook-requests.json', []); // which CINX profile asked ReadMeABook / Prowlarr for what
+
+async function svcRequest(kind, apiPath, { method = 'GET', body, timeout = 15000, url = S[`${kind}Url`], key = S[`${kind}Key`] } = {}) {
+  if (!url || !key) throw new HttpError(503, `${AUDIO_NAMES[kind]} ist nicht eingerichtet`);
+  const headers = { Accept: 'application/json', 'User-Agent': `CINX/${VERSION}` };
+  if (kind === 'prowlarr') headers['X-Api-Key'] = key; else headers.Authorization = `Bearer ${key}`;
+  let data;
+  if (body !== undefined) { data = Buffer.from(JSON.stringify(body)); headers['Content-Type'] = 'application/json'; headers['Content-Length'] = data.length; }
+  try { return await request(trimSlash(url) + apiPath, { method, headers, body: data, timeout }); } catch (e) {
+    throw new HttpError(502, `${AUDIO_NAMES[kind]} nicht erreichbar: ${e.message}`);
+  }
+}
+async function svcJson(kind, apiPath, opts) {
+  const r = await svcRequest(kind, apiPath, opts);
+  let j = null;
+  try { j = r.body.length ? JSON.parse(r.body.toString('utf8')) : null; } catch { /* not JSON */ }
+  const name = AUDIO_NAMES[kind];
+  if (r.status === 401 || r.status === 403) throw new HttpError(502, `${name}: Zugriff verweigert, Schlüssel prüfen`);
+  if (r.status === 404) throw new HttpError(404, `${name}: nicht gefunden`);
+  if (r.status >= 300) {
+    const msg = j && (j.message || (typeof j.error === 'string' ? j.error : ''));
+    if (r.status === 409) throw new HttpError(409, 'Dieses Hörbuch ist schon angefragt oder bereits vorhanden');
+    throw new HttpError(502, msg ? `${name}: ${msg}` : `${name} antwortet mit ${r.status}`);
+  }
+  return j;
+}
+const absJson = (apiPath, opts) => svcJson('abs', apiPath, opts);
+
+const absCache = new Map();
+function absCached(key, ttl, fn) {
+  const hit = absCache.get(key);
+  if (hit && hit.until > Date.now()) return hit.p;
+  const p = fn();
+  absCache.set(key, { p, until: Date.now() + ttl });
+  p.catch(() => absCache.delete(key));
+  if (absCache.size > 200) {
+    const now = Date.now();
+    for (const [k, v] of absCache) if (v.until <= now) absCache.delete(k);
+    while (absCache.size > 200) absCache.delete(absCache.keys().next().value);
+  }
+  return p;
+}
+
+const stripHtml = (s) => String(s || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li)>/gi, '\n').replace(/<[^>]*>/g, '')
+  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+  .replace(/\n{3,}/g, '\n\n').trim();
+
+/** One book as the web app sees it (no file paths, no tokens). */
+function absBook(li) {
+  const m = li.media || {}; const md = m.metadata || {};
+  const raw = Array.isArray(md.series) ? md.series : md.series && typeof md.series === 'object' ? [md.series] : [];
+  const seriesList = raw.filter((s) => s && s.id).map((s) => ({ id: s.id, name: s.name || '', sequence: s.sequence ? String(s.sequence) : '' }));
+  const series = seriesList.length ? seriesList.map((s) => (s.sequence ? `${s.name} #${s.sequence}` : s.name)).join(', ') : (md.seriesName || '');
+  const ts = li.updatedAt || li.mtimeMs || 0;
+  return {
+    id: li.id, title: md.title || '', subtitle: md.subtitle || '',
+    author: md.authorName || (md.authors || []).map((a) => a.name).join(', '),
+    authors: (md.authors || []).map((a) => ({ id: a.id, name: a.name })),
+    narrator: md.narratorName || (md.narrators || []).join(', '),
+    series, seriesList, sequence: li.sequence != null ? String(li.sequence) : seriesList[0]?.sequence || (/#\s*([\d.]+)/.exec(series)?.[1] || ''),
+    duration: Number(m.duration) || 0, genres: md.genres || [], tags: m.tags || [], year: Number(md.publishedYear) || null,
+    publisher: md.publisher || '', language: md.language || '', explicit: !!md.explicit, abridged: !!md.abridged,
+    description: stripHtml(md.description).slice(0, 8000), addedAt: li.addedAt || 0,
+    numChapters: m.numChapters || (m.chapters || []).length || 0,
+    cover: m.coverPath ? `/abs/cover/${li.id}?ts=${ts}` : null,
+  };
+}
+function absDetail(li) {
+  if (li.mediaType && li.mediaType !== 'book') throw new HttpError(404, 'Kein Hörbuch');
+  const b = absBook(li); const m = li.media || {};
+  const files = (m.audioFiles || []).filter((f) => !f.exclude && !f.invalid && f.ino != null).sort((x, y) => (x.index || 0) - (y.index || 0));
+  let at = 0;
+  b.tracks = files.map((f) => { const t = { ino: String(f.ino), start: at, duration: Number(f.duration) || 0, mime: f.mimeType || 'audio/mpeg' }; at += t.duration; return t; });
+  if (!b.duration) b.duration = at;
+  b.chapters = (m.chapters || []).map((c) => ({ start: Number(c.start) || 0, end: Number(c.end) || 0, title: c.title || '' }));
+  if (!b.chapters.length) {
+    b.chapters = b.tracks.map((t, i) => ({ start: t.start, end: t.start + t.duration, title: files[i].metadata?.filename?.replace(/\.[^.]+$/, '') || `Teil ${i + 1}` }));
+  }
+  b.numChapters = b.chapters.length;
+  return b;
+}
+
+// Whole genre/tag entries (e.g. "Children's Audiobooks", "Kinder & Jugend", "Juvenile Fiction"), split at / , ; |.
+// Anchored, so "Child Abuse" or "Family Saga" do not count as children's books; dark words rule a book out.
+const KIDS_RE = /^(kinder(buch|bücher|hörbuch|hörbücher|hörspiel|hörspiele)?|kinder ?& ?jugend|kids|children(['’]s)?( (audiobooks?|books?|fiction|literature|stories))?|juvenile (fiction|nonfiction|literature)|m(ä|ae)rchen|fairy ?tales?|bilderbuch|vorlesebuch|vorlesegeschichten|gute-?nacht-?geschichten?|bedtime stories|picture books?)$/i;
+const TEEN_RE = /^(jugend(buch|bücher|literatur)?|kinder ?& ?jugend|teen( fiction)?|young ?adult( fiction)?|ya)$/i;
+const BAD_RE = /\b(abuse|missbrauch|abduction|entführung|murder|mord|crime|krimi|thriller|horror|erotic|erotik|sex)\b/i;
+function kidsOk(user, b) {
+  if (!user || !(user.maxAge > 0)) return true;
+  if (b.explicit) return false;
+  const entries = [...(b.genres || []), ...(b.tags || [])].flatMap((g) => String(g).split(/\s*[/,;|]\s*/)).map((g) => g.trim()).filter(Boolean);
+  if (entries.some((g) => BAD_RE.test(g))) return false;
+  return entries.some((g) => KIDS_RE.test(g)) || (user.maxAge >= 12 && entries.some((g) => TEEN_RE.test(g)));
+}
+const kidsGuard = (user, b) => { if (!kidsOk(user, b)) throw new HttpError(403, 'Für dieses Profil nicht freigegeben'); return b; };
+
+function absLibraries() {
+  return absCached('libs', 300_000, async () => ((await absJson('/api/libraries')).libraries || [])
+    .filter((l) => (l.mediaType || 'book') === 'book').map((l) => ({ id: l.id, name: l.name })));
+}
+async function absLibrary(id) {
+  const libs = await absLibraries();
+  if (!libs.length) throw new HttpError(404, 'In Audiobookshelf gibt es keine Hörbuch-Bibliothek');
+  return libs.find((l) => l.id === id) || libs[0];
+}
+function absItem(id) {
+  if (!ABS_ID.test(id)) throw new HttpError(400, 'Ungültige ID');
+  return absCached(`item:${id}`, 60_000, async () => absDetail(await absJson(`/api/items/${id}?expanded=1`)));
+}
+/** Every book of a library a kids profile may see (they are filtered here, so ABS paging cannot be used). */
+function absAllBooks(lib, sortQuery = 'sort=media.metadata.title&desc=0', filter = '') {
+  return absCached(`all:${lib.id}:${sortQuery}:${filter}`, 60_000, async () =>
+    ((await absJson(`/api/libraries/${lib.id}/items?${sortQuery}${filter ? `&filter=${filter}` : ''}&limit=0&minified=1`, { timeout: 30000 })).results || []).map(absBook));
+}
+
+const ABS_SORT = { title: 'media.metadata.title', author: 'media.metadata.authorNameLF', added: 'addedAt', year: 'media.metadata.publishedYear', duration: 'media.duration' };
+function absFilter(f) {
+  const m = /^(series|authors|genres|narrators|tags)\.(.{1,200})$/.exec(String(f || ''));
+  return m ? `${m[1]}.${encodeURIComponent(Buffer.from(m[2]).toString('base64'))}` : '';
+}
+async function absItems(user, q) {
+  const lib = await absLibrary(q.get('library'));
+  const sortQuery = `sort=${encodeURIComponent(ABS_SORT[q.get('sort')] || ABS_SORT.title)}&desc=${q.get('desc') === '1' ? 1 : 0}`;
+  const limit = Math.min(200, Math.max(1, Number(q.get('limit')) || 60));
+  const page = Math.max(0, Number(q.get('page')) || 0);
+  const filter = absFilter(q.get('filter'));
+  if (user?.maxAge > 0) {
+    const ok = (await absAllBooks(lib, sortQuery, filter)).filter((b) => kidsOk(user, b));
+    return { library: lib, total: ok.length, page, limit, results: ok.slice(page * limit, (page + 1) * limit) };
+  }
+  const j = await absJson(`/api/libraries/${lib.id}/items?${sortQuery}${filter ? `&filter=${filter}` : ''}&limit=${limit}&page=${page}&minified=1`);
+  return { library: lib, total: j.total || 0, page, limit, results: (j.results || []).map(absBook) };
+}
+async function absSeries(user, q) {
+  const lib = await absLibrary(q.get('library'));
+  const j = await absCached(`series:${lib.id}`, 120_000, () => absJson(`/api/libraries/${lib.id}/series?limit=500&page=0&sort=addedAt&desc=1`));
+  return (j.results || []).map((s) => {
+    const books = (s.books || []).map(absBook).filter((b) => kidsOk(user, b));
+    return { id: s.id, name: s.name || '', count: books.length, covers: books.map((b) => b.cover).filter(Boolean).slice(0, 3),
+      duration: books.reduce((a, b) => a + b.duration, 0), addedAt: s.addedAt || 0 };
+  }).filter((s) => s.count > 0);
+}
+async function absAuthors(user, q) {
+  const lib = await absLibrary(q.get('library'));
+  const j = await absCached(`authors:${lib.id}`, 120_000, () => absJson(`/api/libraries/${lib.id}/authors`));
+  let list = (j.authors || []).map((a) => ({ id: a.id, name: a.name || '', count: a.numBooks || 0, image: a.imagePath ? `/abs/author-image/${a.id}?ts=${a.updatedAt || 0}` : null }));
+  if (user?.maxAge > 0) {
+    const names = (await absAllBooks(lib)).filter((b) => kidsOk(user, b)).map((b) => b.author.toLowerCase()).join(' | ');
+    list = list.filter((a) => names.includes(a.name.toLowerCase()));
+  }
+  return list.filter((a) => a.count !== 0).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+}
+async function absSearch(user, q) {
+  const lib = await absLibrary(q.get('library'));
+  const query = String(q.get('q') || '').trim().slice(0, 100);
+  if (!query) return { books: [], series: [], authors: [] };
+  const j = await absJson(`/api/libraries/${lib.id}/search?q=${encodeURIComponent(query)}&limit=24`);
+  const books = (j.book || []).map((x) => absBook(x.libraryItem || x)).filter((b) => kidsOk(user, b));
+  const series = (j.series || []).map((x) => {
+    const bs = (x.books || []).map(absBook).filter((b) => kidsOk(user, b));
+    return { id: x.series?.id, name: x.series?.name || '', count: bs.length, covers: bs.map((b) => b.cover).filter(Boolean).slice(0, 3) };
+  }).filter((s) => s.id && s.count > 0);
+  let authors = (j.authors || []).map((a) => ({ id: a.id, name: a.name || '', count: a.numBooks || 0, image: a.imagePath ? `/abs/author-image/${a.id}` : null }));
+  if (user?.maxAge > 0) authors = authors.filter((a) => books.some((b) => b.author.toLowerCase().includes(a.name.toLowerCase())));
+  return { books, series, authors };
+}
+async function absShelves(user, q) {
+  const lib = await absLibrary(q.get('library'));
+  const shelves = await absJson(`/api/libraries/${lib.id}/personalized?limit=12`);
+  return (Array.isArray(shelves) ? shelves : []).map((s) => ({
+    id: s.id, label: s.label, type: s.type,
+    items: s.type === 'book' ? (s.entities || []).map(absBook).filter((b) => kidsOk(user, b))
+      : s.type === 'series' ? (s.entities || []).map((x) => ({ id: x.id, name: x.name, books: (x.books || []).map(absBook).filter((b) => kidsOk(user, b)) })).filter((x) => x.books.length)
+        : s.type === 'authors' && !(user?.maxAge > 0) ? (s.entities || []).map((a) => ({ id: a.id, name: a.name, count: a.numBooks || 0 })) : [],
+  })).filter((s) => s.items.length);
+}
+
+/** Pipes a cover or an audio file from ABS to the browser. Range requests pass through, so seeking works. */
+function absPipe(req, res, apiPath, { cache = 'no-store' } = {}) {
+  if (!has.abs()) throw new HttpError(503, 'Audiobookshelf ist nicht eingerichtet');
+  const target = new URL(trimSlash(S.absUrl) + apiPath);
+  const headers = { Authorization: `Bearer ${S.absKey}`, 'User-Agent': `CINX/${VERSION}` };
+  for (const h of ['range', 'if-range', 'accept']) if (req.headers[h]) headers[h] = req.headers[h];
+  const mod = target.protocol === 'https:' ? https : http;
+  const up = mod.request(target, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers, timeout: 120000 }, (r) => {
+    if (r.statusCode >= 400 || r.statusCode === 204) {
+      r.resume();
+      return send(res, r.statusCode === 404 ? 404 : r.statusCode === 416 ? 416 : 502, { error: r.statusCode === 404 ? 'Nicht gefunden' : `Audiobookshelf antwortet mit ${r.statusCode}` });
+    }
+    const h = { 'Cache-Control': cache };
+    for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag']) if (r.headers[k]) h[k] = r.headers[k];
+    res.writeHead(r.statusCode, h);
+    r.pipe(res);
+  });
+  up.on('timeout', () => up.destroy(new Error('Zeitüberschreitung')));
+  up.on('error', (e) => { if (!res.headersSent) send(res, 502, { error: `Audiobookshelf nicht erreichbar: ${e.message}` }); else res.end(); });
+  res.on('close', () => up.destroy());
+  up.end();
+}
+
+/** Called after each saved audiobook position (every 15 s while playing): admin "Läuft gerade" and optional ABS sync. */
+function audiobookProgress(req, user, id, saved) {
+  if (!ABS_ID.test(id) || !has.abs()) return;
+  absItem(id).then((b) => {
+    titles.set(`audiobook:${id}`, { title: b.title, sub: b.author });
+    if (!saved.watched) track(req, 'audiobook', id, 'Hörbuch · direkt', { id, title: b.title, sub: b.author, pos: saved.pos, duration: b.duration });
+    // The ABS token belongs to one ABS user, so only the owner profile's progress is mirrored there.
+    if (user?.owner) {
+      absJson(`/api/me/progress/${id}`, { method: 'PATCH', body: { currentTime: saved.watched ? b.duration : saved.pos, duration: b.duration,
+        progress: saved.watched ? 1 : b.duration ? Math.min(1, saved.pos / b.duration) : 0, isFinished: !!saved.watched } })
+        .catch((e) => log(`Hörbuch-Fortschritt an Audiobookshelf: ${e.message}`));
+    }
+  }).catch(() => {});
+}
+
+// ReadMeABook: Audible search, requests. Covers come from Audible (amazon image hosts) or RMAB's own cache.
+const RMAB_IMG = /(^|\.)(media-amazon\.com|ssl-images-amazon\.com|images-amazon\.com)$/;
+function rmabCover(u) {
+  u = String(u || '');
+  if (/^\/api\/cache\/(library|thumbnails)\/[A-Za-z0-9._-]+$/.test(u)) return `/rmab/image?u=${encodeURIComponent(u)}`;
+  try { const x = new URL(u); if (x.protocol === 'https:' && RMAB_IMG.test(x.hostname)) return `/rmab/image?u=${encodeURIComponent(u)}`; } catch { /* none */ }
+  return null;
+}
+async function rmabImage(u, res) {
+  let target = null;
+  if (/^\/api\/cache\/(library|thumbnails)\/[A-Za-z0-9._-]+$/.test(u)) { if (!S.rmabUrl) throw new HttpError(503, 'ReadMeABook ist nicht eingerichtet'); target = trimSlash(S.rmabUrl) + u; }
+  else { try { const x = new URL(u); if (x.protocol === 'https:' && RMAB_IMG.test(x.hostname)) target = x.toString(); } catch { /* invalid */ } }
+  if (!target) throw new HttpError(400, 'Bildquelle nicht erlaubt');
+  const r = await request(target, { headers: { 'User-Agent': `CINX/${VERSION}` }, timeout: 12000 }).catch(() => null);
+  if (!r || r.status !== 200 || !/^image\//.test(r.headers['content-type'] || '')) throw new HttpError(502, 'Bild nicht verfügbar');
+  res.writeHead(200, { 'Content-Type': r.headers['content-type'], 'Cache-Control': 'private, max-age=604800' });
+  res.end(r.body);
+}
+const rmabBook = (x) => ({
+  asin: String(x.asin || ''), title: x.title || '', subtitle: x.subtitle || '', author: x.author || '', narrator: x.narrator || '',
+  description: stripHtml(x.description).slice(0, 3000), cover: rmabCover(x.coverArtUrl),
+  coverArtUrl: /^https:\/\//.test(x.coverArtUrl || '') ? x.coverArtUrl : '', minutes: Number(x.durationMinutes) || 0,
+  released: x.releaseDate || '', rating: Number(x.rating) || null, series: x.series || '', seriesPart: x.seriesPart || '',
+  available: !!x.isAvailable, requested: !!x.isRequested, status: x.requestStatus || null,
+});
+function rmabRequestView(r) {
+  const mine = AB_REQUESTS.data.find((x) => x.rmabId === r.id);
+  const a = r.audiobook || {};
+  return { id: r.id, status: r.status || '', progress: Number(r.progress) || 0, error: r.errorMessage || '', created: r.createdAt, updated: r.updatedAt,
+    title: a.title || '', author: a.author || '', cover: rmabCover(a.coverArtUrl), asin: a.audibleAsin || a.asin || '',
+    by: mine ? (userById(mine.userId)?.name || 'Gelöschtes Profil') : (r.user?.plexUsername || '') };
+}
+function logAudioRequest(user, device, it) {
+  AB_REQUESTS.data.push({ ...it, userId: user.id, device: device?.name || '', at: Date.now() });
+  if (AB_REQUESTS.data.length > 500) AB_REQUESTS.data.splice(0, AB_REQUESTS.data.length - 500);
+  AB_REQUESTS.save();
+  log(`Hörbuch-Anfrage: ${it.title} von ${user.name} (${it.via})`);
+}
+
+// Prowlarr: search the audiobook category (3030) on all indexers and send a release to the download client.
+async function prowlarrSearch(q) {
+  const query = String(q || '').trim().slice(0, 120);
+  if (!query) return [];
+  const list = await svcJson('prowlarr', `/api/v1/search?query=${encodeURIComponent(query)}&type=search&categories=3030&limit=100`, { timeout: 90000 });
+  return (Array.isArray(list) ? list : []).map((r) => ({
+    guid: r.guid, indexerId: r.indexerId, indexer: r.indexer || '', title: r.title || '', size: Number(r.size) || 0,
+    seeders: r.seeders ?? null, leechers: r.leechers ?? null, protocol: r.protocol || '', date: r.publishDate || '', grabs: r.grabs ?? null,
+    categories: (r.categories || []).map((c) => c.name || c.id).slice(0, 3),
+  })).filter((r) => r.guid && r.indexerId).sort((a, b) => (b.seeders || 0) - (a.seeders || 0) || (b.grabs || 0) - (a.grabs || 0)).slice(0, 80);
+}
+
+async function testAudioService(kind, url, key) {
+  url = trimSlash(url);
+  if (!url) return { ok: false, message: 'Adresse fehlt' };
+  if (!/^https?:\/\//.test(url)) return { ok: false, message: 'Adresse muss mit http:// oder https:// beginnen' };
+  if (!key) return { ok: false, message: 'Schlüssel fehlt' };
+  const get = async (apiPath) => {
+    const r = await svcRequest(kind, apiPath, { url, key, timeout: 8000 });
+    let j = null; try { j = JSON.parse(r.body.toString('utf8')); } catch { /* not JSON */ }
+    return { status: r.status, j };
+  };
+  try {
+    if (kind === 'abs') {
+      const r = await get('/api/libraries');
+      if (r.status === 401 || r.status === 403) return { ok: false, message: 'API-Token falsch' };
+      if (r.status !== 200 || !r.j?.libraries) return { ok: false, message: `Antwort ${r.status}: ist das wirklich Audiobookshelf?` };
+      const books = r.j.libraries.filter((l) => (l.mediaType || 'book') === 'book');
+      const st = await request(`${url}/status`, { timeout: 5000 }).then((x) => JSON.parse(x.body.toString('utf8'))).catch(() => ({}));
+      return { ok: true, message: `Audiobookshelf ${st.serverVersion || ''} verbunden · ${books.length === 1 ? '1 Hörbuch-Bibliothek' : `${books.length} Hörbuch-Bibliotheken`}${books.length ? ` (${books.map((l) => l.name).join(', ')})` : ''}`.replace('  ', ' ') };
+    }
+    if (kind === 'rmab') {
+      if (!/^rmab_/.test(key)) return { ok: false, message: 'Das ist kein ReadMeABook-API-Token (beginnt mit „rmab_“). Erstellen unter Profil → API Tokens.' };
+      const r = await get('/api/auth/me');
+      if (r.status === 401 || r.status === 403) return { ok: false, message: 'API-Token falsch oder abgelaufen' };
+      if (r.status !== 200 || !r.j?.user) return { ok: false, message: `Antwort ${r.status}: ist das wirklich ReadMeABook?` };
+      const u = r.j.user;
+      return { ok: true, message: `ReadMeABook verbunden · Benutzer „${u.username || '?'}“ (${u.role === 'admin' ? 'Admin: sieht alle Anfragen' : 'Benutzer'})` };
+    }
+    if (kind === 'prowlarr') {
+      const r = await get('/api/v1/system/status');
+      if (r.status === 401) return { ok: false, message: 'API-Key falsch' };
+      if (r.status !== 200 || !r.j?.version) return { ok: false, message: `Antwort ${r.status}: ist das wirklich Prowlarr?` };
+      const [ix, st] = await Promise.all([get('/api/v1/indexer'), get('/api/v1/indexerstatus')]);
+      const list = Array.isArray(ix.j) ? ix.j : [];
+      const on = list.filter((x) => x.enable !== false);
+      const failing = (Array.isArray(st.j) ? st.j : []).filter((x) => x.disabledTill && new Date(x.disabledTill) > new Date()).length;
+      const audio = on.filter((x) => JSON.stringify(x.capabilities?.categories || []).includes('3030')).length;
+      return { ok: on.length > 0 && failing < on.length,
+        message: `Prowlarr ${r.j.version} verbunden · ${on.length} Indexer aktiv${audio ? `, ${audio} mit Hörbuch-Kategorie` : ''}${failing ? `, ${failing} gestört` : ', alle gesund'}` };
+    }
+    return { ok: false, message: 'Unbekannter Dienst' };
+  } catch (e) {
+    return { ok: false, message: e.message };
+  }
+}
+
+async function audiobookRoute(req, res, p, url, user) {
+  const q = url.searchParams;
+  let m;
+  // ---- Audiobookshelf
+  if ((m = /^\/abs\/cover\/([A-Za-z0-9_-]+)$/.exec(p))) {
+    const w = Math.min(1200, Math.max(60, Number(q.get('w')) || 500));
+    return absPipe(req, res, `/api/items/${m[1]}/cover?width=${w}&format=jpeg`, { cache: 'private, max-age=86400' });
+  }
+  if ((m = /^\/abs\/author-image\/([A-Za-z0-9_-]+)$/.exec(p))) return absPipe(req, res, `/api/authors/${m[1]}/image?width=300&format=jpeg`, { cache: 'private, max-age=86400' });
+  if (p.startsWith('/abs/') && !has.abs()) throw new HttpError(503, 'Audiobookshelf ist nicht eingerichtet');
+  if (p === '/abs/libraries') return send(res, 200, await absLibraries());
+  if (p === '/abs/items') return send(res, 200, await absItems(user, q));
+  if (p === '/abs/series') return send(res, 200, await absSeries(user, q));
+  if (p === '/abs/authors') return send(res, 200, await absAuthors(user, q));
+  if (p === '/abs/search') return send(res, 200, await absSearch(user, q));
+  if (p === '/abs/shelves') return send(res, 200, await absShelves(user, q));
+  if ((m = /^\/abs\/item\/([A-Za-z0-9_-]+)$/.exec(p))) return send(res, 200, kidsGuard(user, await absItem(m[1])));
+  if ((m = /^\/abs\/audio\/([A-Za-z0-9_-]+)\/(\d+)$/.exec(p))) {
+    const b = kidsGuard(user, await absItem(m[1]));
+    if (!b.tracks.some((t) => t.ino === m[2])) throw new HttpError(404, 'Audiodatei nicht gefunden');
+    return absPipe(req, res, `/api/items/${m[1]}/file/${m[2]}`, { cache: 'private, max-age=3600' });
+  }
+  // ---- ReadMeABook
+  if (p === '/rmab/image') return rmabImage(q.get('u') || '', res);
+  if (p.startsWith('/rmab/') && !has.rmab()) throw new HttpError(503, 'ReadMeABook ist nicht eingerichtet');
+  if (p === '/rmab/search') {
+    const query = String(q.get('q') || '').trim().slice(0, 120);
+    if (!query) return send(res, 200, { results: [], hasMore: false });
+    const page = Math.min(20, Math.max(1, Number(q.get('page')) || 1));
+    const j = await svcJson('rmab', `/api/audiobooks/search?q=${encodeURIComponent(query)}&page=${page}`, { timeout: 30000 });
+    return send(res, 200, { results: (j?.results || []).map(rmabBook).filter((b) => b.asin), hasMore: !!j?.hasMore, page });
+  }
+  if (p === '/rmab/requests' && req.method === 'GET') {
+    const j = await svcJson('rmab', '/api/requests?take=60&type=audiobook');
+    return send(res, 200, { requests: (j?.requests || []).map(rmabRequestView), counts: j?.counts || null });
+  }
+  if (p === '/rmab/requests' && req.method === 'POST') {
+    const b = await readJson(req);
+    const asin = String(b.asin || '');
+    if (!/^[A-Za-z0-9]{4,20}$/.test(asin)) throw new HttpError(400, 'Ungültige ASIN');
+    const title = String(b.title || '').trim().slice(0, 300); const author = String(b.author || '').trim().slice(0, 300);
+    if (!title || !author) throw new HttpError(400, 'Titel oder Autor fehlt');
+    const audiobook = { asin, title, author };
+    if (b.narrator) audiobook.narrator = String(b.narrator).slice(0, 300);
+    if (b.description) audiobook.description = String(b.description).slice(0, 3000);
+    if (/^https:\/\//.test(b.coverArtUrl || '')) audiobook.coverArtUrl = String(b.coverArtUrl).slice(0, 500);
+    const j = await svcJson('rmab', '/api/requests', { method: 'POST', body: { audiobook } });
+    logAudioRequest(user, req.ctx?.device, { via: 'ReadMeABook', rmabId: j?.request?.id || null, asin, title, author });
+    return send(res, 200, { ok: true, request: j?.request ? rmabRequestView(j.request) : null });
+  }
+  // ---- Prowlarr (only used when ReadMeABook is not set up)
+  if (p.startsWith('/prowlarr/') && !has.prowlarr()) throw new HttpError(503, 'Prowlarr ist nicht eingerichtet');
+  if (p === '/prowlarr/search') return send(res, 200, await prowlarrSearch(q.get('q')));
+  if (p === '/prowlarr/grab' && req.method === 'POST') {
+    const b = await readJson(req);
+    const guid = String(b.guid || ''); const indexerId = Number(b.indexerId);
+    if (!guid || guid.length > 4000 || !Number.isInteger(indexerId) || indexerId <= 0) throw new HttpError(400, 'Ungültiger Eintrag');
+    await svcJson('prowlarr', '/api/v1/search', { method: 'POST', body: { guid, indexerId }, timeout: 60000 });
+    logAudioRequest(user, req.ctx?.device, { via: 'Prowlarr', title: String(b.title || '').slice(0, 300) || guid.slice(0, 80), author: '' });
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/prowlarr/requests' && req.method === 'GET') {
+    return send(res, 200, AB_REQUESTS.data.filter((x) => x.via === 'Prowlarr').slice(-40).reverse()
+      .map((x) => ({ title: x.title, at: x.at, by: userById(x.userId)?.name || 'Gelöschtes Profil' })));
+  }
+  return send(res, 404, { error: 'Unbekannter Pfad' });
+}
+
 // ---------------------------------------------------------------- now playing, history
 
 const playing = new Map();
@@ -875,6 +1316,7 @@ const titles = new Map();
 async function titleOf(kind, id) {
   const key = `${kind}:${id}`;
   if (titles.has(key)) return titles.get(key);
+  if (kind !== 'movie' && kind !== 'episode') return {};
   let t;
   if (kind === 'movie') { const m = await arrJson('radarr', `/api/v3/movie/${id}`); t = { title: m.title, sub: m.year ? String(m.year) : '' }; }
   else {
@@ -904,9 +1346,9 @@ function track(req, kind, id, mode, extra = {}) {
 
 function finishPlaying(e) {
   playing.delete(e.key);
-  HISTORY.unshift({ kind: e.kind, id: e.id, title: e.title, sub: e.sub, user: e.user, device: e.device, mode: e.mode,
+  HISTORY.unshift({ kind: e.kind, id: e.id, seriesId: e.seriesId, title: e.title, sub: e.sub, user: e.user, device: e.device, mode: e.mode,
     started: e.started, ended: e.seen, pos: Math.round(e.pos || 0), duration: Math.round(e.duration || 0) });
-  HISTORY = HISTORY.slice(0, 300);
+  HISTORY = HISTORY.slice(0, 3000);
   fsp.writeFile(HISTORY_FILE, JSON.stringify(HISTORY)).catch(() => {});
 }
 setInterval(() => {
@@ -1223,12 +1665,13 @@ async function remoteImage(u, res) {
 
 const STATIC = {
   '/': 'index.html', '/admin': 'admin.html', '/app.js': 'app.js', '/admin.js': 'admin.js', '/style.css': 'style.css',
-  '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest',
+  '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest', '/icons.js': 'icons.js', '/icon.png': 'icon.png',
+  '/hoerbuecher.js': 'hoerbuecher.js', '/hoerbuecher.css': 'hoerbuecher.css',
 };
 const STATIC_TYPE = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const SECURITY_HEADERS = {
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
 };
 
@@ -1318,6 +1761,7 @@ function settingsView() {
   return {
     version: VERSION,
     radarrUrl: S.radarrUrl, radarrKey: !!S.radarrKey, sonarrUrl: S.sonarrUrl, sonarrKey: !!S.sonarrKey, sabUrl: S.sabUrl, sabKey: !!S.sabKey, tmdbKey: !!S.tmdbKey,
+    absUrl: S.absUrl, absKey: !!S.absKey, rmabUrl: S.rmabUrl, rmabKey: !!S.rmabKey, prowlarrUrl: S.prowlarrUrl, prowlarrKey: !!S.prowlarrKey,
     pathMap: S.pathMap, autoMap: S.autoMap, mediaDirs: BOOT.mediaDirs,
     hwaccel: S.hwaccel, maxHeight: S.maxHeight, hw: HW, locked: [...LOCKED],
   };
@@ -1328,7 +1772,7 @@ async function admin(req, res, p) {
   if (p === '/admin/api/settings' && req.method === 'POST') {
     const b = await readJson(req);
     const set = (k, v) => { if (!LOCKED.has(k) && v !== undefined) S[k] = v; };
-    for (const svc of ['radarr', 'sonarr', 'sab']) {
+    for (const svc of ['radarr', 'sonarr', 'sab', ...AUDIO_SERVICES]) {
       if (b[`${svc}Url`] !== undefined) set(`${svc}Url`, trimSlash(b[`${svc}Url`]));
       if (b[`${svc}Key`]) set(`${svc}Key`, String(b[`${svc}Key`]).trim());
       if (!S[`${svc}Url`] && !LOCKED.has(`${svc}Key`)) S[`${svc}Key`] = '';
@@ -1341,6 +1785,7 @@ async function admin(req, res, p) {
     if (['auto', 'vaapi', 'qsv', 'none'].includes(b.hwaccel)) set('hwaccel', b.hwaccel);
     if ([720, 1080, 1440, 2160].includes(Number(b.maxHeight))) set('maxHeight', Number(b.maxHeight));
     if (b.resetAutoMap) S.autoMap = [];
+    absCache.clear();
     saveSettings();
     fileCache.clear();
     if (S.hwaccel !== hwBefore) await detectHw();
@@ -1349,6 +1794,7 @@ async function admin(req, res, p) {
   if (p === '/admin/api/test' && req.method === 'POST') {
     const b = await readJson(req);
     if (b.kind === 'tmdb') return send(res, 200, await testTmdb(b.key || S.tmdbKey));
+    if (AUDIO_SERVICES.includes(b.kind)) return send(res, 200, await testAudioService(b.kind, b.url, b.key || S[`${b.kind}Key`]));
     if (!['radarr', 'sonarr', 'sab'].includes(b.kind)) throw new HttpError(400, 'Unbekannter Dienst');
     const savedKey = S[`${b.kind}Key`];
     return send(res, 200, await testService(b.kind, b.url, b.key || savedKey));
@@ -1372,6 +1818,7 @@ async function admin(req, res, p) {
     return send(res, 200, { ok: true });
   }
   if (p === '/admin/api/history') return send(res, 200, HISTORY);
+  if (p === '/admin/api/stats') return send(res, 200, statsView());
   if (p === '/admin/api/log') return send(res, 200, LOG);
   if (p === '/admin/api/cache/clear' && req.method === 'POST') {
     metaCache.clear(); probeCache.clear(); fileCache.clear(); ageCache.clear(); titles.clear(); libStats = null;
@@ -1525,11 +1972,11 @@ async function handle(req, res) {
   }
 
   // Everything that shows or plays content needs a profile (images do not).
-  const needsUser = /^\/(api\/progress|api\/watchlist|api\/requests|api\/info|stream|webstream|hls|probe|subs|meta|sab|discover)(\/|$)/.test(p)
+  const needsUser = /^\/(api\/progress|api\/watchlist|api\/requests|api\/info|stream|webstream|hls|probe|subs|meta|trailer|sab|discover|abs(?!\/(cover|author-image)\/)|rmab(?!\/image$)|prowlarr)(\/|$)/.test(p)
     || (/^\/(radarr|sonarr)\//.test(p) && !/^\/(radarr|sonarr)\/(MediaCover|api\/v3\/mediacover)\//i.test(p));
   if (needsUser && !user) return send(res, 428, { error: 'Bitte Profil wählen', profileRequired: true });
   const mayRequest = !!(user && (user.owner || user.canRequest));
-  if (/^\/(sab|discover)(\/|$)/.test(p) && !mayRequest) throw new HttpError(403, 'Für dieses Profil nicht erlaubt');
+  if (/^\/(sab|discover|rmab(?!\/image$)|prowlarr)(\/|$)/.test(p) && !mayRequest) throw new HttpError(403, 'Für dieses Profil nicht erlaubt');
   if (/^\/(radarr|sonarr)\//.test(p) && !['GET', 'HEAD'].includes(req.method) && !mayRequest) throw new HttpError(403, 'Anfragen sind für dieses Profil nicht erlaubt');
 
   // ---- watch progress
@@ -1544,7 +1991,9 @@ async function handle(req, res) {
       }
       return send(res, 200, PROGRESS[user.id]);
     }
-    return send(res, 200, setProgress(user.id, String(b.key || ''), b));
+    const saved = setProgress(user.id, String(b.key || ''), b);
+    if (String(b.key).startsWith('audiobook:')) audiobookProgress(req, user, String(b.key).slice(10), saved);
+    return send(res, 200, saved);
   }
 
   // ---- watchlist ("Merkliste") per profile
@@ -1584,8 +2033,10 @@ async function handle(req, res) {
     return send(res, 200, {
       version: VERSION, radarr: has.radarr(), sonarr: has.sonarr(), sab: has.sab() && mayRequest, tmdb: has.tmdb() && mayRequest, hwaccel: HW.mode, maxHeight: S.maxHeight,
       user: publicUser(user), device: { id: device.id, name: device.name }, shared: !device.userId, profiles: S.users.length,
+      audiobooks: has.abs(), audiobookRequests: !mayRequest ? false : has.rmab() ? 'rmab' : has.prowlarr() ? 'prowlarr' : false,
     });
   }
+  if (/^\/(abs|rmab|prowlarr)\//.test(p)) return audiobookRoute(req, res, p, url, user);
   if ((m = /^\/(radarr|sonarr)(\/.*)$/.exec(p))) {
     // Kids profiles: titles above the age limit are left out of every list and cannot be opened.
     if (user?.maxAge > 0 && req.method === 'GET') {
@@ -1612,6 +2063,16 @@ async function handle(req, res) {
   if (p === '/discover/genres') return send(res, 200, await tmdbGenres());
   if ((m = /^\/discover\/similar\/(movie|tv)\/(\d+)$/.exec(p))) return send(res, 200, await similarList(m[1], m[2]));
   if ((m = /^\/discover\/genre\/(movie|tv)\/(\d+)$/.exec(p))) return send(res, 200, await genreList(m[1], m[2], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1))));
+  if ((m = /^\/trailer\/(movie|series)\/(\d+)$/.exec(p))) {
+    const season = m[1] === 'series' ? Math.min(99, Math.max(0, parseInt(url.searchParams.get('season'), 10) || 0)) : 0;
+    const who = req.ctx?.user;
+    if (who && who.maxAge > 0) {
+      // Kids profiles: no trailer for titles above their age limit.
+      const x = await arrJson(m[1] === 'movie' ? 'radarr' : 'sonarr', `/api/v3/${m[1]}/${m[2]}`).catch(() => null);
+      if (!x || !allowedFor(who, x.certification)) return send(res, 200, { trailer: null });
+    }
+    return send(res, 200, { trailer: await trailerFor(m[1], m[2], season).catch(() => null) });
+  }
   if ((m = /^\/meta\/(movie|series|episode)\/(\d+)$/.exec(p))) {
     const kind = m[1] === 'series' ? 'series' : m[1];
     if (kind === 'series') {
@@ -1701,6 +2162,99 @@ const server = http.createServer((req, res) => {
   });
 });
 server.requestTimeout = 0;
+
+// ---------------------------------------------------------------- dashboard stats
+// Every 10 s: CPU, RAM (system and CINX itself) and bytes sent, split into local network and outside.
+// Kept for one hour in memory; the dashboard draws its charts from this.
+const isLocalIp = (ip) => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|f[cd][0-9a-f]{2}:|fe80:)/i.test(ip);
+const liveSockets = new Map();
+const sentBytes = { local: 0, remote: 0 };
+const countSocket = (sock) => {
+  const st = liveSockets.get(sock);
+  if (!st) return;
+  const now = sock.bytesWritten || 0;
+  sentBytes[st.local ? 'local' : 'remote'] += now - st.last;
+  st.last = now;
+};
+server.on('connection', (sock) => {
+  liveSockets.set(sock, { last: 0, local: isLocalIp(String(sock.remoteAddress || '').replace(/^::ffff:/, '')) });
+  sock.on('close', () => { countSocket(sock); liveSockets.delete(sock); });
+});
+const STATS = [];
+const STATS_EVERY = 10;
+let cpuPrev = os.cpus().map((c) => c.times);
+let procCpuPrev = process.cpuUsage();
+let sentPrev = { local: 0, remote: 0 };
+setInterval(() => {
+  for (const sock of liveSockets.keys()) countSocket(sock);
+  const now = os.cpus().map((c) => c.times);
+  let busy = 0, total = 0;
+  now.forEach((t, i) => {
+    const p = cpuPrev[i] || t;
+    const d = (k) => t[k] - p[k];
+    const all = d('user') + d('nice') + d('sys') + d('idle') + d('irq');
+    total += all; busy += all - d('idle');
+  });
+  cpuPrev = now;
+  const pc = process.cpuUsage(procCpuPrev);
+  procCpuPrev = process.cpuUsage();
+  // ffmpeg runs as child processes, so "CINX" CPU here is the Node part only; transcodes show up in the system line.
+  const cores = os.cpus().length || 1;
+  STATS.push({
+    t: Date.now(),
+    cpu: total ? Math.round((busy / total) * 1000) / 10 : 0,
+    cpuApp: Math.round(((pc.user + pc.system) / 1000 / (STATS_EVERY * 1000) / cores) * 1000) / 10,
+    mem: Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 1000) / 10,
+    memApp: process.memoryUsage().rss,
+    local: Math.round((sentBytes.local - sentPrev.local) / STATS_EVERY),
+    remote: Math.round((sentBytes.remote - sentPrev.remote) / STATS_EVERY),
+    playing: playing.size,
+  });
+  sentPrev = { ...sentBytes };
+  if (STATS.length > 360) STATS.shift();
+}, STATS_EVERY * 1000).unref();
+
+function statsView() {
+  const day = 86400000;
+  const startOf = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const today = startOf(Date.now());
+  const days = (n) => Array.from({ length: n }, (_, i) => today - (n - 1 - i) * day);
+  // Plays per day (30 days), split into movies and episodes.
+  const plays = days(30).map((d) => ({ day: d, movie: 0, episode: 0, audiobook: 0 }));
+  // Who watched per day (7 days).
+  const usersByDay = days(7).map((d) => ({ day: d, users: new Set() }));
+  const popular = { movie: new Map(), series: new Map() };
+  const watchTime = new Map();
+  for (const h of HISTORY) {
+    const d = startOf(h.ended || h.started);
+    const p = plays.find((x) => x.day === d);
+    if (p && p[h.kind] != null) p[h.kind]++;
+    const u = usersByDay.find((x) => x.day === d);
+    if (u && h.user) u.users.add(h.user);
+    if (Date.now() - (h.ended || 0) < 30 * day && (h.kind === 'movie' || h.kind === 'episode')) {
+      const isMovie = h.kind === 'movie';
+      const k = isMovie ? `m${h.id}` : `s${(h.seriesId || titles.get(`episode:${h.id}`)?.seriesId) || h.title}`;
+      const map = isMovie ? popular.movie : popular.series;
+      const cur = map.get(k) || { title: h.title, id: isMovie ? h.id : (h.seriesId || titles.get(`episode:${h.id}`)?.seriesId) || null, kind: isMovie ? 'movie' : 'series', plays: 0, users: new Set() };
+      cur.plays++;
+      if (h.user) cur.users.add(h.user);
+      map.set(k, cur);
+      if (h.user) watchTime.set(h.user, (watchTime.get(h.user) || 0) + Math.max(0, ((h.ended || 0) - (h.started || 0)) / 1000));
+    }
+  }
+  const top = (m) => [...m.values()].sort((a, b) => b.plays - a.plays).slice(0, 6).map((x) => ({ ...x, users: x.users.size }));
+  return {
+    every: STATS_EVERY,
+    samples: STATS,
+    cores: os.cpus().length,
+    memTotal: os.totalmem(),
+    plays,
+    activeUsers: usersByDay.map((x) => ({ day: x.day, count: x.users.size, users: [...x.users] })),
+    popular: { movies: top(popular.movie), series: top(popular.series) },
+    watchTime: [...watchTime.entries()].map(([user, secs]) => ({ user, secs: Math.round(secs) })).sort((a, b) => b.secs - a.secs),
+  };
+}
+
 server.listen(BOOT.port, async () => {
   // Empty the work dir but keep the dir itself: in Docker it is often a tmpfs mount point that cannot be removed.
   fs.mkdirSync(BOOT.workDir, { recursive: true });

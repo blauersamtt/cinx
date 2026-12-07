@@ -6,6 +6,7 @@
 <title>CINX · Verwaltung</title>
 <link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/style.css">
+<script src="/icons.js"></script>
 </head>
 <body class="admin-body">
 
@@ -54,17 +55,17 @@
     <div class="side-brand"><div class="logo-slot"></div><span>Verwaltung</span></div>
     <nav id="nav">
       <div class="nav-group">Server</div>
-      <a href="#overview" data-page="overview"><i>◉</i>Übersicht</a>
-      <a href="#playing" data-page="playing"><i>▶</i>Wiedergaben<b class="pill-count hidden" id="navPlaying"></b></a>
-      <a href="#log" data-page="log"><i>≡</i>Protokoll</a>
+      <a href="#overview" data-page="overview"><i data-ico="gauge"></i>Übersicht</a>
+      <a href="#playing" data-page="playing"><i data-ico="activity"></i>Wiedergaben<b class="pill-count hidden" id="navPlaying"></b></a>
+      <a href="#log" data-page="log"><i data-ico="list"></i>Protokoll</a>
       <div class="nav-group">Zugang</div>
-      <a href="#users" data-page="users"><i>☺</i>Profile</a>
-      <a href="#devices" data-page="devices"><i>▢</i>Geräte</a>
-      <a href="#security" data-page="security"><i>⚿</i>Sicherheit</a>
+      <a href="#users" data-page="users"><i data-ico="users"></i>Profile</a>
+      <a href="#devices" data-page="devices"><i data-ico="monitor"></i>Geräte</a>
+      <a href="#security" data-page="security"><i data-ico="lock"></i>Sicherheit</a>
       <div class="nav-group">Einstellungen</div>
-      <a href="#services" data-page="services"><i>⇄</i>Dienste</a>
-      <a href="#library" data-page="library"><i>▤</i>Bibliothek</a>
-      <a href="#transcode" data-page="transcode"><i>⚙</i>Umwandlung</a>
+      <a href="#services" data-page="services"><i data-ico="link"></i>Dienste</a>
+      <a href="#library" data-page="library"><i data-ico="layers"></i>Bibliothek</a>
+      <a href="#transcode" data-page="transcode"><i data-ico="settings"></i>Umwandlung</a>
     </nav>
     <div class="side-foot">
       <a class="btn small" href="/">Zur Mediathek</a>
@@ -78,9 +79,18 @@
     <section class="page" data-page="overview">
       <h1>Übersicht</h1>
       <div class="tiles" id="tiles"></div>
+      <div class="dash">
+        <div class="card dash-wide"><div class="dash-h"><h2><i data-ico="activity"></i>Wird abgespielt</h2><span class="muted small" id="dashNow"></span></div><div id="dashPlaying"></div></div>
+        <div class="card"><div class="dash-h"><h2><i data-ico="wifi"></i>Bandbreite</h2><span class="legend"><i class="lg a"></i>Lokal <i class="lg b"></i>Entfernt</span></div><div class="chart" id="chBand"></div></div>
+        <div class="card"><div class="dash-h"><h2><i data-ico="cpu"></i>CPU</h2><span class="legend"><i class="lg a"></i>System <i class="lg b"></i>CINX</span></div><div class="chart" id="chCpu"></div></div>
+        <div class="card"><div class="dash-h"><h2><i data-ico="memory"></i>Arbeitsspeicher</h2><span class="muted small" id="memNow"></span></div><div class="chart" id="chMem"></div></div>
+        <div class="card"><div class="dash-h"><h2><i data-ico="users"></i>Aktive Profile</h2><span class="muted small">letzte 7 Tage</span></div><div class="chart" id="chUsers"></div></div>
+        <div class="card dash-wide"><div class="dash-h"><h2><i data-ico="chart"></i>Abspielverlauf</h2><span class="legend"><i class="lg a"></i>Filme <i class="lg b"></i>Folgen <span class="muted small">· letzte 30 Tage</span></span></div><div class="chart tall" id="chPlays"></div></div>
+        <div class="card"><div class="dash-h"><h2><i data-ico="film"></i>Beliebte Filme</h2><span class="muted small">30 Tage</span></div><div id="popMovies"></div></div>
+        <div class="card"><div class="dash-h"><h2><i data-ico="tv"></i>Beliebte Serien</h2><span class="muted small">30 Tage</span></div><div id="popSeries"></div></div>
+      </div>
       <div class="grid2">
-        <div class="card"><h2>Läuft gerade</h2><div id="ovPlaying"></div></div>
-        <div class="card"><h2>Bibliothek</h2><div id="ovLibrary"></div></div>
+                <div class="card"><h2>Bibliothek</h2><div id="ovLibrary"></div></div>
         <div class="card"><h2>Zuletzt gesehen</h2><div id="ovHistory"></div></div>
         <div class="card"><h2>Server</h2><div id="ovServer"></div></div>
       </div>

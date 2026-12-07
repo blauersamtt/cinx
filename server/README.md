@@ -14,13 +14,19 @@ Marke, Farben und Logo: siehe Ordner `brand/`.
 
 ## Installation auf Unraid
 
-1. Die Datei `unraid/heimkino.xml` nach `/boot/config/plugins/dockerMan/templates-user/my-heimkino.xml` kopieren (z.B. über das Share `flash`).
-2. Wähle *Docker → Add Container → Template* und dort `heimkino`.
+1. Die Datei `unraid/cinx.xml` nach `/boot/config/plugins/dockerMan/templates-user/my-CINX.xml` kopieren (z.B. über das Share `flash`).
+2. Wähle *Docker → Add Container → Template* und dort `CINX`.
 3. Die Vorgaben passen normalerweise:
    - **Einstellungen** liegen in `/mnt/user/appdata/heimkino`.
    - **Medien**: `/mnt/user` wird nur lesend eingebunden. Der Server findet die Film- und Serienordner selbst.
    - **Grafikchip** `/dev/dri`: Bei Intel vorher das Plugin *Intel GPU TOP* installieren.
 4. Wähle *Apply*. Danach im Docker-Menü auf *WebUI* klicken.
+
+### Vom alten Container „heimkino“ auf „CINX“ umsteigen
+
+1. Container `heimkino` stoppen und entfernen (*Remove*). Der Ordner `appdata/heimkino` bleibt dabei unangetastet.
+2. Wie oben die Vorlage `cinx.xml` installieren. Sie nutzt denselben Einstellungsordner: Profile, Geräte, Fortschritt und Kopplungen bleiben erhalten.
+3. Logo: Unraid holt es beim ersten Start von `http://SERVER-IP:8787/icon.png`. Steht dein Server nicht auf 192.168.1.165, passe die *Icon URL* an.
 
 ## Installation mit Docker Compose (Synology, QNAP, Linux …)
 
@@ -42,12 +48,13 @@ Bei Synology und anderen Systemen setzt du `PUID`/`PGID` auf deine eigene User-I
 2. **Dienste:** Trage Adresse und API-Key von Radarr, Sonarr und SABnzbd ein. Die Keys stehen jeweils unter *Settings → General*. Verwende die IP des Servers, nicht `localhost`. Mit **Testen** prüfst du die Verbindung.
 3. **Medienordner:** Mit **Ordner prüfen** siehst du, ob jeder Radarr/Sonarr-Ordner gefunden wird. Im Normalfall klappt das von selbst. Falls nicht, ergänzt du eine Zuordnung von Hand, z.B. `/movies` → `/media/data/movies`.
 4. **Umwandlung:** Hier steht, ob Quick Sync/VAAPI erkannt wurde. Außerdem stellst du die höchste Qualität beim Umwandeln ein (720p bis 4K).
-5. **TMDB (optional):** Für die Vorschläge auf *Entdecken* trägst du einen kostenlosen TMDB-Schlüssel ein. Du bekommst ihn auf themoviedb.org unter *Einstellungen → API* (API-Key v3 oder Lesezugriffs-Token). Ohne Schlüssel funktionieren Suche, Anfragen und Merkliste trotzdem.
+5. **TMDB (optional):** Für die Vorschläge auf *Entdecken* trägst du einen kostenlosen TMDB-Schlüssel ein. Du bekommst ihn auf themoviedb.org unter *Einstellungen → API* (API-Key v3 oder Lesezugriffs-Token). Ohne Schlüssel funktionieren Suche, Anfragen und Merkliste trotzdem. Mit Schlüssel zeigt CINX auch Trailer für Serien und einzelne Staffeln (Film-Trailer kommen sonst aus Radarr).
+6. **Hörbücher (optional):** Unter *Dienste* trägst du **Audiobookshelf** ein (Adresse und API-Token, in Audiobookshelf unter *Einstellungen → Benutzer → API-Token*). Danach erscheint in der Mediathek der Bereich *Hörbücher*. Zum Anfragen neuer Hörbücher trägst du **ReadMeABook** ein (API-Token beginnt mit `rmab_`). Ohne ReadMeABook sucht CINX direkt über **Prowlarr** (Kategorie Hörbücher, API-Key unter *Settings → General*).
 Danach auf **Speichern** klicken.
 
 Die Verwaltung hat links eine Leiste mit allen Bereichen:
 
-- **Übersicht:** Was gerade läuft (wer, welches Gerät, direkt oder umgewandelt), Auslastung, Bibliothek und Speicherplatz.
+- **Übersicht:** Was gerade läuft (wer, welches Gerät, direkt oder umgewandelt), Diagramme für Bandbreite (lokal/entfernt), CPU und Arbeitsspeicher der letzten Stunde, aktive Profile der letzten 7 Tage, Abspielverlauf der letzten 30 Tage, beliebte Filme und Serien, Bibliothek und Speicherplatz.
 - **Wiedergabe:** Laufende Streams (lassen sich beenden) und der Verlauf.
 - **Protokoll:** Die letzten 500 Zeilen des Servers, mit Filter.
 - **Profile:** Wer CINX nutzt. Jedes Profil hat einen eigenen Fortschritt. Optional mit PIN, als Kinderprofil mit Altersgrenze (0, 6, 12 oder 16) und mit oder ohne Recht auf Anfragen/Downloads.
@@ -60,7 +67,7 @@ Die Verwaltung hat links eine Leiste mit allen Bereichen:
   Auf dem Fernseher bedienst du alles mit der Fernbedienung:
   - Ein Textfeld öffnest du mit OK, danach erscheint die Tastatur.
   - Im Player springst du mit links/rechts 10 Sekunden, mit OK erscheinen die Bedienelemente.
-  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install CINX-0.4.0.apk`, wenn das Entwickler-Debugging aktiv ist.
+  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install CINX-0.4.1.apk`, wenn das Entwickler-Debugging aktiv ist.
 
 ## Von unterwegs
 
@@ -80,7 +87,10 @@ Normalerweise brauchst du sie nicht. Wenn du sie setzt, haben sie Vorrang vor de
 | Variable | Bedeutung |
 |---|---|
 | `RADARR_URL`, `RADARR_KEY`, `SONARR_URL`, `SONARR_KEY`, `SAB_URL`, `SAB_KEY` | Dienste |
-| `TMDB_KEY` | TMDB-Schlüssel für Entdecken |
+| `TMDB_KEY` | TMDB-Schlüssel für Entdecken und Serien-Trailer |
+| `ABS_URL`, `ABS_KEY` | Audiobookshelf (Hörbücher) |
+| `RMAB_URL`, `RMAB_KEY` | ReadMeABook (Hörbücher anfragen) |
+| `PROWLARR_URL`, `PROWLARR_KEY` | Prowlarr (Hörbücher suchen, wenn kein ReadMeABook) |
 | `HEIMKINO_TOKEN` | festes gemeinsames Token für ältere Apps |
 | `PATH_MAP` | `/movies=/media/movies;/tv=/media/tv` |
 | `MEDIA_DIRS` | wo nach Ordnern gesucht wird (Standard `/media`) |
