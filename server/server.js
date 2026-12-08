@@ -872,6 +872,80 @@ function tvdbOf(tmdbId) {
   return cached(`tvdb:${tmdbId}`, 7 * 86400_000, async () => (await tmdbGet(`/tv/${tmdbId}/external_ids`)).tvdb_id || null);
 }
 
+// ---------------------------------------------------------------- discover without a TMDB key
+// No account needed: films from Radarr's own metadata service (IMDb lists, similar films, German
+// translations), series from TVmaze's schedule. Used only while no TMDB key is set.
+
+const RADARR_META = 'https://api.radarr.video/v1';
+async function radarrMeta(apiPath, opts = {}) {
+  const r = await request(RADARR_META + apiPath, { timeout: 20000, ...opts, headers: { Accept: 'application/json', 'User-Agent': `CINX/${VERSION}`, ...(opts.headers || {}) } });
+  if (r.status >= 300) throw new HttpError(502, `Radarr-Metadaten antworten mit ${r.status}`);
+  return JSON.parse(r.body.toString('utf8'));
+}
+const tmdbSize = (u, size) => (u ? u.replace('/t/p/original/', `/t/p/${size}/`) : null);
+function metaItem(m) {
+  const de = (m.Translations || []).find((t) => /^de/i.test(t.Language || ''));
+  const img = (type) => (m.Images || []).find((i) => i.CoverType === type)?.Url;
+  const r = m.MovieRatings || m.Ratings || {};
+  return {
+    kind: 'movie', tmdbId: m.TmdbId, title: de?.Title || m.Title || '', year: m.Year || null, date: m.InCinema || m.DigitalRelease || '',
+    overview: de?.Overview || m.Overview || '', poster: tmdbSize(img('Poster'), 'w342'), backdrop: tmdbSize(img('Fanart'), 'w1280'),
+    rating: r.Tmdb?.Value || r.Imdb?.Value || 0, votes: r.Tmdb?.Count || 0, popularity: m.Popularity || 0, imdb: r.Imdb?.Value || 0,
+  };
+}
+const FREE_MOVIE_LISTS = {
+  trending: ['/list/stevenlu', (a, b) => b.popularity - a.popularity],
+  'movie-popular': ['/list/imdb/popular', (a, b) => b.popularity - a.popularity],
+  'movie-top': ['/list/imdb/top250', (a, b) => b.imdb - a.imdb],
+};
+function freeMovieList(name) {
+  const [apiPath, order] = FREE_MOVIE_LISTS[name];
+  return cached(`free:${name}`, 6 * 3600_000, async () => {
+    const list = await radarrMeta(apiPath);
+    return { page: 1, pages: 1, results: (Array.isArray(list) ? list : []).filter((x) => x.TmdbId).map(metaItem).sort(order).slice(0, 60) };
+  });
+}
+function freeSimilar(tmdbId) {
+  return cached(`free:similar:${tmdbId}`, 86400_000, async () => {
+    const m = await radarrMeta(`/movie/${Number(tmdbId)}`);
+    const ids = (m.Recommendations || []).map((x) => x.TmdbId).filter(Boolean).slice(0, 20);
+    if (!ids.length) return { results: [] };
+    const body = Buffer.from(JSON.stringify(ids));
+    const list = await radarrMeta('/movie/bulk', { method: 'POST', body, headers: { 'Content-Type': 'application/json', 'Content-Length': body.length } });
+    return { results: (Array.isArray(list) ? list : []).filter((x) => x.TmdbId).map(metaItem) };
+  });
+}
+// Series with new episodes in the next days (streaming, US, UK), one entry per show, most followed first.
+const TV_TYPES = new Set(['Scripted', 'Animation', 'Documentary', 'Reality']);
+function freeAiring() {
+  return cached('free:tv-airing', 6 * 3600_000, async () => {
+    const days = [0, 1, 2, 3].map((d) => new Date(Date.now() + d * 86400_000).toISOString().slice(0, 10));
+    const shows = new Map();
+    for (const d of days) {
+      for (const p of [`/schedule/web?date=${d}`, `/schedule?country=US&date=${d}`, `/schedule?country=GB&date=${d}`]) {
+        const eps = await tvmaze(p).catch(() => null); // one after the other: TVmaze allows about 20 calls in 10 seconds
+        for (const e of eps || []) { const s = e._embedded?.show || e.show; if (s && !shows.has(s.id)) shows.set(s.id, s); }
+      }
+    }
+    const results = [...shows.values()]
+      .filter((s) => s.externals?.thetvdb && s.image && TV_TYPES.has(s.type))
+      .sort((a, b) => (b.weight || 0) - (a.weight || 0)).slice(0, 60)
+      .map((s) => ({ kind: 'series', tvdbId: s.externals.thetvdb, tmdbId: null, title: s.name, year: Number((s.premiered || '').slice(0, 4)) || null,
+        date: s.premiered || '', overview: String(s.summary || '').replace(/<[^>]*>/g, '').trim(), poster: s.image.medium || s.image.original, backdrop: null,
+        rating: s.rating?.average || 0, votes: 0 }));
+    return { page: 1, pages: 1, results };
+  });
+}
+// Radarr's own "Discover": films that fit the library, from the user's Radarr.
+async function radarrRecommendations() {
+  const list = await arrJson('radarr', '/api/v3/importlist/movie?includeRecommendations=true&includeTrending=false&includePopular=false');
+  return { results: (Array.isArray(list) ? list : []).filter((m) => m.tmdbId && !m.isExisting && !m.isExcluded).slice(0, 40).map((m) => {
+    const img = (type) => m.remotePoster && type === 'poster' ? m.remotePoster : (m.images || []).find((i) => i.coverType === type)?.remoteUrl;
+    return { kind: 'movie', tmdbId: m.tmdbId, title: m.title, year: m.year || null, date: m.inCinemas || '', overview: m.overview || '',
+      poster: tmdbSize(img('poster'), 'w342'), backdrop: tmdbSize(img('fanart'), 'w1280'), rating: m.ratings?.tmdb?.value || m.ratings?.imdb?.value || 0, votes: 0 };
+  }) };
+}
+
 // ---------------------------------------------------------------- trailers (YouTube)
 // Movies: TMDB, then Radarr's trailer id. Series and single seasons: TMDB. Without a key or a TMDB hit: YouTube search.
 // German first, then English; real trailers before teasers. Cached for a day.
@@ -2157,10 +2231,20 @@ async function handle(req, res) {
   if ((m = /^\/sab(\/.*)$/.exec(p))) return sabProxy(req, res, m[1] + url.search);
   if (p === '/image') return remoteImage(url.searchParams.get('u') || '', res);
 
-  if ((m = /^\/discover\/([a-z-]+)$/.exec(p))) return send(res, 200, await discoverList(m[1], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1))));
-  if ((m = /^\/discover\/tv\/(\d+)\/tvdb$/.exec(p))) return send(res, 200, { tvdbId: await tvdbOf(m[1]) });
   if (p === '/discover/genres') return send(res, 200, await tmdbGenres());
-  if ((m = /^\/discover\/similar\/(movie|tv)\/(\d+)$/.exec(p))) return send(res, 200, await similarList(m[1], m[2]));
+  if (p === '/discover/radarr-empfehlungen') return send(res, 200, has.radarr() ? await radarrRecommendations() : { results: [] });
+  if ((m = /^\/discover\/([a-z-]+)$/.exec(p))) {
+    if (S.tmdbKey) return send(res, 200, await discoverList(m[1], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1))));
+    // Without a key: the lists that have a free source, the others stay empty.
+    if (FREE_MOVIE_LISTS[m[1]]) return send(res, 200, await freeMovieList(m[1]));
+    if (m[1] === 'tv-airing') return send(res, 200, await freeAiring());
+    return send(res, 200, { page: 1, pages: 1, results: [] });
+  }
+  if ((m = /^\/discover\/tv\/(\d+)\/tvdb$/.exec(p))) return send(res, 200, { tvdbId: await tvdbOf(m[1]) });
+  if ((m = /^\/discover\/similar\/(movie|tv)\/(\d+)$/.exec(p))) {
+    if (S.tmdbKey) return send(res, 200, await similarList(m[1], m[2]));
+    return send(res, 200, m[1] === 'movie' ? await freeSimilar(m[2]) : { results: [] });
+  }
   if ((m = /^\/discover\/genre\/(movie|tv)\/(\d+)$/.exec(p))) return send(res, 200, await genreList(m[1], m[2], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1))));
   if ((m = /^\/trailer\/(movie|series)\/(\d+)$/.exec(p))) {
     const season = m[1] === 'series' ? Math.min(99, Math.max(0, parseInt(url.searchParams.get('season'), 10) || 0)) : 0;
