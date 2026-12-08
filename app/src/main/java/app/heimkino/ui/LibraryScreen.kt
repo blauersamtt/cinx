@@ -1,10 +1,12 @@
 package app.heimkino.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,13 +23,14 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.Event
-import androidx.compose.material.icons.rounded.SortByAlpha
-import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,9 +46,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.heimkino.LocalApp
 import app.heimkino.data.Kind
 import app.heimkino.data.Library
@@ -57,12 +62,7 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 /** How the library grid is ordered; the grid gets headings to match (month, year, letter). */
-private enum class LibSort(val label: String, val icon: ImageVector) {
-    Added("Neu hinzugefügt", Icons.Rounded.CalendarMonth),
-    Year("Erscheinungsjahr", Icons.Rounded.Event),
-    Title("A–Z", Icons.Rounded.SortByAlpha),
-    Rating("Bewertung", Icons.Rounded.Star),
-}
+private enum class LibSort(val label: String) { Added("Neu hinzugefügt"), Year("Erscheinungsjahr"), Title("A–Z"), Rating("Bewertung") }
 
 private enum class LibSeen(val label: String) { All("Alle"), Unseen("Ungesehen"), Started("Angefangen"), Seen("Gesehen") }
 
@@ -146,20 +146,20 @@ fun LibraryScreen(kind: Kind, onOpen: (String) -> Unit, onBack: (() -> Unit)?) {
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Spacer(Modifier.width(12.dp))
-                    if (list != null) Text("$count", color = HK.Muted, style = MaterialTheme.typography.titleMedium)
+                    if (list != null) Text(if (count == list.size) "$count" else "$count von ${list.size}", color = HK.Muted, style = MaterialTheme.typography.titleMedium)
                 }
-                Spacer(Modifier.height(14.dp))
-                // Sorting: one segmented bar with icons.
-                HkLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(LibSort.entries.toList()) { s -> Chip(s.label, s.icon, sort == s) { sort = s } }
+                Spacer(Modifier.height(if (tv) 10.dp else 6.dp))
+                // Genre and order: two quiet menus, like the web.
+                Row(Modifier.offset(x = (-10).dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MenuButton(Icons.Rounded.FilterList, genre ?: "Alle Genres", listOf<String?>(null) + genres, genre, { it ?: "Alle Genres" }) { genre = it }
+                    MenuButton(Icons.Rounded.SwapVert, sort.label, LibSort.entries.toList(), sort, { it.label }) { sort = it }
                 }
-                Spacer(Modifier.height(10.dp))
-                // Filters: seen state, then genres.
-                HkLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(LibSeen.entries.toList()) { s -> Chip(s.label, null, seen == s, small = true) { seen = s } }
-                    item { Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 28.dp).background(HK.Text.copy(alpha = 0.15f))) }
-                    item { Chip("Alle Genres", null, genre == null, small = true) { genre = null } }
-                    items(genres) { g -> Chip(g, null, genre == g, small = true) { genre = if (genre == g) null else g } }
+                // Seen state: text tabs with a white underline.
+                Box {
+                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(1.dp).background(HK.Line))
+                    HkLazyRow(horizontalArrangement = Arrangement.spacedBy(if (tv) 26.dp else 20.dp)) {
+                        items(LibSeen.entries.toList()) { s -> SeenTab(s.label, seen == s) { seen = s } }
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
             }
@@ -175,10 +175,13 @@ fun LibraryScreen(kind: Kind, onOpen: (String) -> Unit, onBack: (() -> Unit)?) {
             else -> groups.forEach { (heading, items) ->
                 if (heading != null) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "h-$heading") {
-                        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(heading, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(Modifier.padding(top = 12.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(heading.uppercase(Locale.GERMAN), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.2.sp, color = HK.Text.copy(alpha = 0.8f))
                             Spacer(Modifier.width(8.dp))
-                            Text("${items.size}", color = HK.Muted, style = MaterialTheme.typography.bodySmall)
+                            Text("${items.size}", color = HK.Muted, style = MaterialTheme.typography.labelMedium)
+                            Spacer(Modifier.width(12.dp))
+                            Box(Modifier.weight(1f).height(1.dp).background(HK.Line))
                         }
                     }
                 }
@@ -195,29 +198,54 @@ fun LibraryScreen(kind: Kind, onOpen: (String) -> Unit, onBack: (() -> Unit)?) {
     }
 }
 
-/** Pill with an optional icon; filled orange when selected, so the choice is visible at a glance and from the sofa. */
+/** A quiet button with an icon and the current choice; opens a menu with a check at the chosen entry. */
 @Composable
-private fun Chip(text: String, icon: ImageVector?, selected: Boolean, small: Boolean = false, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .clip(CircleShape)
-            .background(if (selected) HK.Accent else HK.Text.copy(alpha = 0.07f))
-            .border(1.dp, if (selected) HK.Accent else HK.Text.copy(alpha = 0.12f), CircleShape)
-            .focusRing(CircleShape, 1.05f)
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (small) 12.dp else 14.dp, vertical = if (small) 6.dp else 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) {
-            Icon(icon, null, tint = if (selected) HK.OnAccent else HK.Text, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
+private fun <T> MenuButton(icon: ImageVector, text: String, options: List<T>, selected: T, label: (T) -> String, onPick: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .focusRing(RoundedCornerShape(6.dp), 1.04f)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { open = true }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, tint = HK.Muted, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = HK.Text.copy(alpha = 0.85f))
+            Spacer(Modifier.width(2.dp))
+            Icon(Icons.Rounded.KeyboardArrowDown, null, tint = HK.Muted, modifier = Modifier.size(18.dp))
         }
+        DropdownMenu(open, { open = false }, containerColor = HK.Surface, shape = RoundedCornerShape(10.dp)) {
+            options.forEach { o ->
+                DropdownMenuItem(
+                    text = { Text(label(o), fontWeight = if (o == selected) FontWeight.SemiBold else FontWeight.Normal) },
+                    trailingIcon = { if (o == selected) Icon(Icons.Rounded.Check, null, tint = HK.Text, modifier = Modifier.size(18.dp)) },
+                    onClick = { open = false; onPick(o) },
+                )
+            }
+        }
+    }
+}
+
+/** One of "Alle / Ungesehen / Angefangen / Gesehen": plain text, the chosen one bright with a line under it. */
+@Composable
+private fun SeenTab(text: String, selected: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .focusRing(RoundedCornerShape(6.dp), 1.05f)
+            .clickable(onClick = onClick)
+            .width(IntrinsicSize.Max),
+    ) {
         Text(
             text,
-            style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) HK.OnAccent else HK.Text,
+            modifier = Modifier.padding(top = 12.dp, bottom = 10.dp),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) HK.Text else HK.Muted,
         )
+        Box(Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)).background(if (selected) HK.Text else Color.Transparent))
     }
 }
 
