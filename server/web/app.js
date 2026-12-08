@@ -21,6 +21,8 @@ const lbl = (name, text) => [icon(name), text == null ? null : el('span', {}, te
 const put = (parent, ...xs) => parent.append(...xs.flat().filter((x) => x != null && x !== false));
 const bg = (url) => (url ? { backgroundImage: `url("${String(url).replace(/"/g, '%22')}")` } : {});
 const remote = (url) => (url ? `/image?u=${encodeURIComponent(url)}` : null);
+// Pictures from TMDB/TVmaze lists come as full https addresses; the page may only load its own, so they go through /image.
+const pic = (url) => (url && url.startsWith('https://') ? remote(url) : url);
 
 async function api(path, { method = 'GET', body } = {}) {
   const r = await fetch(path, {
@@ -1098,6 +1100,10 @@ window.addEventListener('beforeunload', () => P?.save(true));
 
 // ---------------------------------------------------------------- Entdecken & Anfragen (like Seerr, via Radarr / Sonarr, trends via TMDB)
 
+// Without a TMDB key (free sources on the server).
+const FREE_DISCOVER_ROWS = [
+  ['trending', 'Gerade angesagt'], ['movie-popular', 'Beliebte Filme (IMDb)'], ['tv-airing', 'Serien mit neuen Folgen'], ['movie-top', 'IMDb Top 250'],
+];
 const DISCOVER_ROWS = [
   ['trending', 'Im Trend diese Woche'], ['movie-popular', 'Beliebte Filme'], ['tv-popular', 'Beliebte Serien'],
   ['movie-now', 'Jetzt im Kino'], ['movie-upcoming', 'Demnächst im Kino'], ['tv-airing', 'Serien mit neuen Folgen'],
@@ -1132,7 +1138,7 @@ function libStatus(idx, kind, ids) {
 
 function discoverTile(r, idx) {
   const st = libStatus(idx, r.kind, r);
-  const t = tile({ key: '', title: r.title, poster: r.poster }, { sub: r.year ? String(r.year) : null, onclick: () => openRequest(r) });
+  const t = tile({ key: '', title: r.title, poster: pic(r.poster) }, { sub: r.year ? String(r.year) : null, onclick: () => openRequest(r) });
   const box = t.querySelector('.img');
   box.append(el('span', { class: `kindtag ${r.kind}` }, r.kind === 'movie' ? 'FILM' : 'SERIE'));
   if (st.state) box.append(el('div', { class: `check${st.state === 'da' ? '' : ' wait'}`, title: st.state === 'da' ? 'In deiner Bibliothek' : 'Angefragt' }, icon(st.state === 'da' ? 'check' : 'clock')));
@@ -1288,27 +1294,22 @@ async function renderRequests(params) {
     const wantedM = idx.movies.filter((m) => !m.hasFile).reverse().map((o) => requestItem('movie', o));
     const wantedS = idx.series.filter((s) => !seriesDone(s)).reverse().map((o) => requestItem('series', o));
     const wantedSlot = slot();
-    if (!state.info.tmdb) {
-      const w = discoverRow('Angefragt, noch nicht da', [...wantedM, ...wantedS].slice(0, 40), idx);
-      if (w) wantedSlot.replaceWith(w); else wantedSlot.remove();
-      add(el('div', { class: 'card hint' },
-        el('b', {}, 'Vorschläge, Trends und Genres anzeigen'),
-        el('p', { class: 'muted' }, 'Mit einem kostenlosen TMDB-Schlüssel zeigt diese Seite wie bei Seerr Vorschläge passend zu dem, was du schaust, dazu Trends, Neues, Kommendes und alle Genres. Suchen und Anfragen gehen auch ohne.'),
-        state.role === 'admin' ? el('a', { class: 'btn small', href: '/admin#services' }, 'In der Verwaltung eintragen') : el('span', { class: 'muted small' }, 'Die Person, die den Server betreibt, kann ihn in der Verwaltung unter „Dienste“ eintragen.')));
-      return;
-    }
+    // Without a TMDB key the server fills fewer lists from free sources (Radarr's metadata, TVmaze).
+    const free = !state.info.tmdb;
     // 5. suggestions based on what this profile watched last
     const seen = sortedProgress().filter((p) => p.pos > 300 || p.watched);
     const lastMovie = seen.map((p) => p.key.startsWith('movie:') && state.movies.find((m) => m.key === p.key)).find(Boolean);
-    const lastSeries = seen.map((p) => p.seriesId && state.series.find((x) => x.id === p.seriesId)).find(Boolean);
+    const lastSeries = free ? null : seen.map((p) => p.seriesId && state.series.find((x) => x.id === p.seriesId)).find(Boolean);
     const sugg = [[lastMovie, 'movie'], [lastSeries, 'tv']].filter(([x]) => x?.raw?.tmdbId);
     const suggSlots = sugg.map(() => slot());
+    const recoSlot = free && state.info.radarr ? slot() : null;
     // 6. trends and lists
-    const slots = DISCOVER_ROWS.map(() => slot());
+    const rows = free ? FREE_DISCOVER_ROWS : DISCOVER_ROWS;
+    const slots = rows.map(() => slot());
     wantedSlot.remove();
     const w = discoverRow('Angefragt, noch nicht da', [...wantedM, ...wantedS].slice(0, 40), idx);
     if (w) add(w);
-    const genreBox = slot();
+    const genreBox = free ? null : slot();
     sugg.forEach(([x, k], i) => {
       api(`/discover/similar/${k}/${x.raw.tmdbId}`).then((d) => {
         if (my !== token) return;
@@ -1316,13 +1317,27 @@ async function renderRequests(params) {
         if (row2) suggSlots[i].replaceWith(row2); else suggSlots[i].remove();
       }).catch(() => suggSlots[i].remove());
     });
-    DISCOVER_ROWS.forEach(([name, title], i) => {
+    if (recoSlot) {
+      api('/discover/radarr-empfehlungen').then((d) => {
+        if (my !== token) return;
+        const row2 = discoverRow('Passt zu deinen Filmen', d.results, idx);
+        if (row2) recoSlot.replaceWith(row2); else recoSlot.remove();
+      }).catch(() => recoSlot.remove());
+    }
+    rows.forEach(([name, title], i) => {
       api(`/discover/${name}`).then((d) => {
         if (my !== token) return;
         const row2 = discoverRow(title, d.results.filter((r) => (r.kind === 'movie' ? state.info.radarr : state.info.sonarr)), idx);
         if (row2) slots[i].replaceWith(row2); else slots[i].remove();
       }).catch((err) => { if (i === 0 && my === token) slots[i].replaceWith(el('div', { class: 'empty bad' }, err.message)); else slots[i].remove(); });
     });
+    if (free) {
+      add(el('div', { class: 'card hint' },
+        el('b', {}, 'Noch mehr Vorschläge mit TMDB'),
+        el('p', { class: 'muted' }, 'Diese Listen kommen ohne Anmeldung von IMDb (über Radarr) und TVmaze. Mit einem kostenlosen TMDB-Schlüssel kommen Trends für Serien, Neues und Kommendes, alle Genres und Vorschläge zu Serien dazu.'),
+        state.role === 'admin' ? el('a', { class: 'btn small', href: '/admin#services' }, 'In der Verwaltung eintragen') : null));
+      return;
+    }
     api('/discover/genres').then((g) => {
       if (my !== token) return;
       const chips = (kind, list) => list.map((x) => el('a', { class: 'pill', href: `#/entdecken?g=${kind}:${x.id}&n=${encodeURIComponent(x.name)}` }, x.name));
@@ -1414,8 +1429,8 @@ async function renderTitle(kind, id) {
     if (inLib) { location.replace(href(inLib)); return; }
   }
   const o = r.raw || {};
-  const poster = seed.poster || r.poster;
-  const backdrop = seed.backdrop || r.backdrop;
+  const poster = pic(seed.poster || r.poster);
+  const backdrop = pic(seed.backdrop || r.backdrop);
   const { root, info } = detailShell({ key: '' }, { poster, backdrop });
   const known = st.state || (r.added ? (r.available ? 'da' : 'angefragt') : '');
   const status = el('div', { class: 'status' });
@@ -1451,7 +1466,7 @@ async function renderTitle(kind, id) {
       .then((t) => t || api(`/trailer/search?kind=${r.kind}&q=${encodeURIComponent(r.title || '')}&year=${r.year || ''}`).then((x) => x.trailer).catch(() => null)));
   }
   trailerHero(root, actions, `tmdb-${tKind}`, tId);
-  if (state.info.tmdb && r.tmdbId) {
+  if (r.tmdbId && (state.info.tmdb || r.kind === 'movie')) {
     const slot = el('div');
     root.append(slot);
     api(`/discover/similar/${tKind}/${r.tmdbId}`).then((d) => {
