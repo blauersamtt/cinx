@@ -14,15 +14,28 @@ android {
         applicationId = "app.heimkino"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.5.0"
+        versionCode = 9
+        versionName = "0.5.1"
+    }
+
+    // Updates only install over the old app when every APK carries the same signature. The key lives
+    // outside the repo (~/.cinx/cinx-release.keystore, or CINX_KEYSTORE). It is a copy of the debug key
+    // that signed 0.4.0 to 0.5.0, so those installs update without uninstalling. Back it up: without it,
+    // every phone and TV has to uninstall CINX once.
+    val releaseKey = file(System.getenv("CINX_KEYSTORE") ?: "${System.getProperty("user.home")}/.cinx/cinx-release.keystore")
+    signingConfigs {
+        create("cinx") {
+            storeFile = releaseKey
+            storePassword = System.getenv("CINX_KEYSTORE_PASSWORD") ?: "android"
+            keyAlias = System.getenv("CINX_KEY_ALIAS") ?: "androiddebugkey"
+            keyPassword = System.getenv("CINX_KEY_PASSWORD") ?: "android"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Private sideload build: signed with the local debug key.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("cinx")
         }
     }
 

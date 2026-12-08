@@ -1004,13 +1004,26 @@ const AUDIO_NAMES = { abs: 'Audiobookshelf', rmab: 'ReadMeABook', prowlarr: 'Pro
 const ABS_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const AB_REQUESTS = jsonStore('audiobook-requests.json', []); // which CINX profile asked ReadMeABook / Prowlarr for what
 
+// Pasted keys often carry spaces, line breaks or a "Bearer " in front.
+const cleanKey = (k) => String(k || '').trim().replace(/^bearer\s+/i, '').replace(/\s+/g, '');
+
 async function svcRequest(kind, apiPath, { method = 'GET', body, timeout = 15000, url = S[`${kind}Url`], key = S[`${kind}Key`] } = {}) {
   if (!url || !key) throw new HttpError(503, `${AUDIO_NAMES[kind]} ist nicht eingerichtet`);
+  key = cleanKey(key);
   const headers = { Accept: 'application/json', 'User-Agent': `CINX/${VERSION}` };
   if (kind === 'prowlarr') headers['X-Api-Key'] = key; else headers.Authorization = `Bearer ${key}`;
   let data;
   if (body !== undefined) { data = Buffer.from(JSON.stringify(body)); headers['Content-Type'] = 'application/json'; headers['Content-Length'] = data.length; }
-  try { return await request(trimSlash(url) + apiPath, { method, headers, body: data, timeout }); } catch (e) {
+  let target = trimSlash(url) + apiPath;
+  try {
+    // Follow redirects on the same host (http → https, trailing slash, reverse proxy), keeping the token.
+    for (let hop = 0; ; hop++) {
+      const r = await request(target, { method, headers, body: data, timeout });
+      const next = [301, 302, 307, 308].includes(r.status) && r.headers.location && hop < 3 ? new URL(r.headers.location, target) : null;
+      if (!next || next.hostname !== new URL(target).hostname) return r;
+      target = next.toString();
+    }
+  } catch (e) {
     throw new HttpError(502, `${AUDIO_NAMES[kind]} nicht erreichbar: ${e.message}`);
   }
 }
@@ -1272,11 +1285,14 @@ async function testAudioService(kind, url, key) {
   url = trimSlash(url);
   if (!url) return { ok: false, message: 'Adresse fehlt' };
   if (!/^https?:\/\//.test(url)) return { ok: false, message: 'Adresse muss mit http:// oder https:// beginnen' };
+  key = cleanKey(key);
   if (!key) return { ok: false, message: 'Schlüssel fehlt' };
   const get = async (apiPath) => {
-    const r = await svcRequest(kind, apiPath, { url, key, timeout: 8000 });
-    let j = null; try { j = JSON.parse(r.body.toString('utf8')); } catch { /* not JSON */ }
-    return { status: r.status, j };
+    const r = await svcRequest(kind, apiPath, { url, key, timeout: 10000 });
+    const text = r.body.toString('utf8');
+    let j = null; try { j = JSON.parse(text); } catch { /* not JSON */ }
+    const snippet = (j && (j.message || (typeof j.error === 'string' && j.error))) || text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    return { status: r.status, j, snippet };
   };
   try {
     if (kind === 'abs') {
@@ -1288,12 +1304,20 @@ async function testAudioService(kind, url, key) {
       return { ok: true, message: `Audiobookshelf ${st.serverVersion || ''} verbunden · ${books.length === 1 ? '1 Hörbuch-Bibliothek' : `${books.length} Hörbuch-Bibliotheken`}${books.length ? ` (${books.map((l) => l.name).join(', ')})` : ''}`.replace('  ', ' ') };
     }
     if (kind === 'rmab') {
-      if (!/^rmab_/.test(key)) return { ok: false, message: 'Das ist kein ReadMeABook-API-Token (beginnt mit „rmab_“). Erstellen unter Profil → API Tokens.' };
-      const r = await get('/api/auth/me');
-      if (r.status === 401 || r.status === 403) return { ok: false, message: 'API-Token falsch oder abgelaufen' };
-      if (r.status !== 200 || !r.j?.user) return { ok: false, message: `Antwort ${r.status}: ist das wirklich ReadMeABook?` };
-      const u = r.j.user;
-      return { ok: true, message: `ReadMeABook verbunden · Benutzer „${u.username || '?'}“ (${u.role === 'admin' ? 'Admin: sieht alle Anfragen' : 'Benutzer'})` };
+      // Same checks CINX uses later: who am I, and may I list requests (both are on RMAB's token allowlist).
+      const me = await get('/api/auth/me');
+      if (me.status === 200 && me.j?.user) {
+        const u = me.j.user;
+        return { ok: true, message: `ReadMeABook verbunden · Benutzer „${u.username || '?'}“ (${u.role === 'admin' ? 'Admin: sieht alle Anfragen' : 'Benutzer'})` };
+      }
+      const rq = await get('/api/requests?take=1&type=audiobook');
+      if (rq.status === 200 && Array.isArray(rq.j?.requests)) return { ok: true, message: 'ReadMeABook verbunden' };
+      if ([me.status, rq.status].some((s) => s === 401 || s === 403)) {
+        return { ok: false, message: /^rmab_/.test(key)
+          ? `API-Token abgelehnt (${me.status}). Ist er abgelaufen oder gelöscht, wartet das Konto noch auf Freigabe, oder zeigt die Adresse auf einen anderen Dienst?`
+          : 'API-Token abgelehnt. Ein ReadMeABook-Token beginnt mit „rmab_“, erstellen unter Profil → API Tokens.' };
+      }
+      return { ok: false, message: `Unerwartete Antwort ${me.status}${me.snippet ? `: ${me.snippet}` : ''}. Stimmt die Adresse (ohne /api am Ende)?` };
     }
     if (kind === 'prowlarr') {
       const r = await get('/api/v1/system/status');
