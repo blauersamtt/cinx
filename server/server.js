@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
 
-const VERSION = '0.6.2';
+const VERSION = '0.6.3';
 const env = (k, d = '') => (process.env[k] ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
@@ -1848,7 +1848,7 @@ async function remoteImage(u, res) {
 
 const STATIC = {
   '/': 'index.html', '/admin': 'admin.html', '/app.js': 'app.js', '/admin.js': 'admin.js', '/style.css': 'style.css',
-  '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest', '/icons.js': 'icons.js', '/icon.png': 'icon.png',
+  '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest', '/icons.js': 'icons.js', '/icon.png': 'icon.png', '/apple-touch-icon.png': 'apple-touch-icon.png',
   '/hoerbuecher.js': 'hoerbuecher.js', '/hoerbuecher.css': 'hoerbuecher.css',
 };
 const STATIC_TYPE = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',

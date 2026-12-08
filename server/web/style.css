@@ -791,3 +791,20 @@ h1, h2, h3 { letter-spacing: -.015em; }
 .btn.primary:hover, .btn.primary:focus-visible { filter: none; background: color-mix(in srgb, var(--text) 86%, transparent); }
 .bar > i, .dl .prog i, .dlprog .prog i { background: var(--accent); }
 .dposter .bigplay:hover, .ep .thumb:hover .playico { background: var(--text); color: var(--bg); }
+
+/* iPhone/iPad as a home-screen app: the page runs under the status bar and around the notch and home bar */
+:root { --sa-t: env(safe-area-inset-top, 0px); --sa-b: env(safe-area-inset-bottom, 0px); --sa-l: env(safe-area-inset-left, 0px); --sa-r: env(safe-area-inset-right, 0px); }
+@media (max-width: 999px) { .topbar { padding-top: calc(10px + var(--sa-t)); padding-left: max(12px, var(--sa-l)); padding-right: max(12px, var(--sa-r)); } }
+@media (min-width: 1000px) { .topbar, .topbar.solid { padding-top: calc(22px + var(--sa-t)); padding-left: max(12px, var(--sa-l)); } }
+main { padding-top: var(--sa-t); padding-left: var(--sa-l); padding-right: var(--sa-r); }
+.modal { padding-top: calc(30px + var(--sa-t)); padding-bottom: calc(30px + var(--sa-b)); }
+.player .top { padding-top: max(18px, var(--sa-t)); padding-left: max(24px, var(--sa-l)); padding-right: max(24px, var(--sa-r)); }
+.player .bottom { padding-bottom: max(22px, var(--sa-b)); padding-left: max(24px, var(--sa-l)); padding-right: max(24px, var(--sa-r)); }
+.toast { margin-bottom: var(--sa-b); }
+/* iOS zooms into any field with text below 16px; keep fields at 16px there */
+@supports (-webkit-touch-callout: none) {
+  input, select, textarea, .topbar .searchbox input { font-size: 16px; }
+  body { -webkit-tap-highlight-color: transparent; }
+}
+/* No rubber-band bounce of the whole app when it runs from the home screen */
+@media (display-mode: standalone) { html, body { overscroll-behavior-y: none; } }
