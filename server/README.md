@@ -68,7 +68,8 @@ Die Verwaltung hat links eine Leiste mit allen Bereichen:
   Auf dem Fernseher bedienst du alles mit der Fernbedienung:
   - Ein Textfeld öffnest du mit OK, danach erscheint die Tastatur.
   - Im Player springst du mit links/rechts 10 Sekunden, mit OK erscheinen die Bedienelemente.
-  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install CINX-0.5.0.apk`, wenn das Entwickler-Debugging aktiv ist.
+  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install -r CINX-0.5.1.apk`, wenn das Entwickler-Debugging aktiv ist.
+  Updates: Die neue APK einfach über die alte installieren, nicht vorher deinstallieren. Profil, Server und Einstellungen bleiben. (Ab 0.4.0 tragen alle APKs dieselbe Signatur. Wer noch 0.3.x hat, muss einmal deinstallieren.)
 
 ## Von unterwegs
 
