@@ -74,7 +74,7 @@ Die Verwaltung hat links eine Leiste mit allen Bereichen:
   - Gesehenes ist mit einem orangen Haken markiert; bei Serien steht „3/10“, solange noch Folgen fehlen.
   - *Auf TV abspielen:* Im Player (Handy und Browser) und bei Hörbüchern gibt es den TV-Knopf. Er zeigt jeden Fernseher, auf dem CINX gerade offen ist. Der Titel läuft dann auf dem TV an derselben Stelle weiter, mit derselben Tonspur und denselben Untertiteln, und das Handy ist sofort wieder frei. Der TV muss als eigenes Gerät gekoppelt sein.
   - *Anfragen* funktioniert wie Seerr: Trends, Beliebtes, „Weil du … geschaut hast“, Letzte Anfragen und eine Detailseite pro Titel (Handlung, Bewertung, Laufzeit, Trailer, „Mehr wie dieses“). Die Suche findet Filme, Serien und Hörbücher. Auf dem TV steht über der Tastatur, wie viele Treffer es gibt; mit ✓ auf der Tastatur gehst du zu den Ergebnissen.
-  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install -r CINX-0.8.1.apk`, wenn das Entwickler-Debugging aktiv ist.
+  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install -r CINX-0.8.2.apk`, wenn das Entwickler-Debugging aktiv ist.
   Updates: Die neue APK einfach über die alte installieren, nicht vorher deinstallieren. Profil, Server und Einstellungen bleiben. (Ab 0.4.0 tragen alle APKs dieselbe Signatur. Wer noch 0.3.x hat, muss einmal deinstallieren.)
 
 ## Von unterwegs
