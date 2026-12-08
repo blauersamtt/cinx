@@ -26,6 +26,19 @@ data class RequestItem(
     /** Files are on disk. */
     val available: Boolean,
     val raw: JsonObject,
+    /** Id in Radarr/Sonarr (0 = not added yet). */
+    val arrId: Int = 0,
+    val tmdbId: Int = 0,
+    val tvdbId: Int = 0,
+    val backdrop: String? = null,
+    val rating: Double = 0.0,
+    val genres: List<String> = emptyList(),
+    val runtime: Int = 0,
+    val network: String = "",
+    val certification: String = "",
+    val seasons: Int = 0,
+    /** Partly there (series with some episodes). */
+    val partial: Boolean = false,
 )
 
 /**
@@ -55,6 +68,17 @@ class Arr(private val cfg: ServerConfig) {
 
     suspend fun search(k: ArrKind, q: String): List<RequestItem> =
         getJson(k, "/${resource(k)}/lookup?term=${q.enc()}").jsonArray.map { toItem(k, it.jsonObject) }
+
+    /** Everything Radarr/Sonarr know (for the "da" / "angefragt" marks). */
+    suspend fun library(k: ArrKind): List<RequestItem> =
+        if (!isConfigured(k)) emptyList() else getJson(k, "/${resource(k)}").jsonArray.map { toItem(k, it.jsonObject) }
+
+    /** One title by its TMDB id (films) or TVDB id (series), as Radarr/Sonarr describe it. */
+    suspend fun lookupTmdb(tmdbId: Int): RequestItem? = search(ArrKind.Movie, "tmdb:$tmdbId").firstOrNull()
+    suspend fun lookupTvdb(tvdbId: Int): RequestItem? = search(ArrKind.Series, "tvdb:$tvdbId").firstOrNull()
+
+    /** The TMDB id of a title in the library (for "Weil du ... geschaut hast"). */
+    suspend fun byId(k: ArrKind, id: Int): RequestItem = toItem(k, getJson(k, "/${resource(k)}/$id").jsonObject)
 
     /** Requested but not (completely) downloaded yet. */
     suspend fun wanted(k: ArrKind): List<RequestItem> =
@@ -110,6 +134,20 @@ class Arr(private val cfg: ServerConfig) {
             remote != null -> "${cfg.base}/image?u=${remote.enc()}"
             else -> null
         }
+        val images = o["images"]?.jsonArray?.map { it.jsonObject }.orEmpty()
+        val fan = images.firstOrNull { it["coverType"]?.jsonPrimitive?.contentOrNull == "fanart" }
+            ?.get("remoteUrl")?.jsonPrimitive?.contentOrNull
+        val backdrop = when {
+            id > 0 && fan != null -> "${cfg.base}/${app(k)}/api/v3/mediacover/$id/fanart.jpg"
+            fan != null -> "${cfg.base}/image?u=${fan.enc()}"
+            else -> null
+        }
+        val ratings = o["ratings"]
+        val rating = (ratings as? JsonObject)?.let { r ->
+            listOf("imdb", "tmdb").firstNotNullOfOrNull { (r[it] as? JsonObject)?.get("value")?.jsonPrimitive?.doubleOrNull?.takeIf { v -> v > 0 } }
+                ?: r["value"]?.jsonPrimitive?.doubleOrNull
+        } ?: 0.0
+        val pct = o["statistics"]?.jsonObject?.get("percentOfEpisodes")?.jsonPrimitive?.doubleOrNull ?: 0.0
         return RequestItem(
             kind = k,
             title = str("title") ?: "?",
@@ -119,6 +157,17 @@ class Arr(private val cfg: ServerConfig) {
             added = id > 0,
             available = available,
             raw = o,
+            arrId = id,
+            tmdbId = o["tmdbId"]?.jsonPrimitive?.intOrNull ?: 0,
+            tvdbId = o["tvdbId"]?.jsonPrimitive?.intOrNull ?: 0,
+            backdrop = backdrop,
+            rating = rating,
+            genres = o["genres"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
+            runtime = o["runtime"]?.jsonPrimitive?.intOrNull ?: 0,
+            network = str("network") ?: str("studio") ?: "",
+            certification = str("certification") ?: "",
+            seasons = o["seasons"]?.jsonArray?.count { (it.jsonObject["seasonNumber"]?.jsonPrimitive?.intOrNull ?: 0) > 0 } ?: 0,
+            partial = k == ArrKind.Series && pct > 0.0 && pct < 100.0,
         )
     }
 }

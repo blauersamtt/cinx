@@ -82,6 +82,7 @@ private object Routes {
     const val BOOK = "book/{id}"
     const val BOOK_LIST = "books/list?f={f}&t={t}"
     const val NOW_PLAYING = "nowplaying"
+    const val REQUEST = "request/{id}"
 }
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
@@ -262,7 +263,21 @@ fun HeimkinoNav() {
                 composable(Routes.SEARCH) {
                     SearchScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate("detail/$it") })
                 }
-                composable(Routes.REQUESTS) { RequestsScreen(onSettings = { nav.navigate(Routes.SETTINGS) }) }
+                composable(Routes.REQUESTS) {
+                    RequestsScreen(
+                        onSettings = { nav.navigate(Routes.SETTINGS) },
+                        onOpen = { t -> nav.navigate("request/${RequestTargets.put(t)}") },
+                        onBook = { go(Routes.BOOKS) },
+                    )
+                }
+                composable(Routes.REQUEST, arguments = listOf(navArgument("id") { type = NavType.IntType })) {
+                    RequestDetailScreen(
+                        target = RequestTargets.get(it.arguments?.getInt("id") ?: 0),
+                        onBack = { nav.popBackStack() },
+                        onOpen = { t -> nav.navigate("request/${RequestTargets.put(t)}") },
+                        onLibrary = { key -> nav.navigate("detail/$key") },
+                    )
+                }
                 composable(Routes.DOWNLOADS) { DownloadsScreen(onSettings = { nav.navigate(Routes.SETTINGS) }) }
                 composable(Routes.SETTINGS) { SettingsScreen(onBack = { nav.popBackStack() }, onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } }) }
             }

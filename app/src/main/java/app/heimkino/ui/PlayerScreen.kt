@@ -371,6 +371,7 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
                     // TV remote / keyboard: the player view must hold focus to get arrow, OK and media keys.
                     isFocusable = true
                     post { requestFocus() }
+                    styleTimeBar(this)
                     playerView = this
                     setControllerVisibilityListener(
                         PlayerView.ControllerVisibilityListener { v -> controlsVisible = v == View.VISIBLE },
@@ -409,6 +410,21 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
             )
         }
     }
+}
+
+/**
+ * The time bar of the Media3 controls is all white by default and shows no focus, so on the TV nobody can tell
+ * that it is selected. CINX orange for what was played, a dim track, and an orange frame while it has focus.
+ */
+private fun styleTimeBar(view: PlayerView) {
+    val bar = view.findViewById<androidx.media3.ui.DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress) ?: return
+    val accent = 0xFFFF6A2B.toInt()
+    bar.setPlayedColor(accent)
+    bar.setScrubberColor(accent)
+    bar.setBufferedColor(0x66FFFFFF)
+    bar.setUnplayedColor(0x33FFFFFF)
+    bar.background = view.context.getDrawable(app.heimkino.R.drawable.hk_bar_bg)
+    bar.setOnFocusChangeListener { _, focused -> bar.setScrubberColor(if (focused) 0xFFFFFFFF.toInt() else accent) }
 }
 
 /** Set while a player is on screen; MainActivity offers it every key first. */

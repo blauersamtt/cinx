@@ -951,8 +951,8 @@ async function play(item, opts = {}) {
   const seek = el('input', { class: 'seek', type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Position' });
   const time = el('span', { class: 'time' }, '0:00');
   const playBtn = el('button', { class: 'iconbtn', 'aria-label': 'Pause' }, icon('pause'));
-  const audioSel = el('select', { class: 'hidden', 'aria-label': 'Tonspur' });
-  const subSel = el('select', { class: 'hidden', 'aria-label': 'Untertitel' });
+  const audioSel = el('select', { class: 'hidden', 'aria-label': 'Tonspur', 'data-icon': 'volume' });
+  const subSel = el('select', { class: 'hidden', 'aria-label': 'Untertitel', 'data-icon': 'subtitles' });
   const modeLabel = el('span', { class: 'mode' });
   const ui = el('div', { class: 'ui' },
     el('div', { class: 'top' },

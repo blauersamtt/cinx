@@ -7,5 +7,9 @@
         <item name="android:windowBackground">@color/hk_bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <!-- Player controls and their menus are Views: make the focused one clearly visible on the TV. -->
+        <item name="android:selectableItemBackground">@drawable/hk_item_bg</item>
+        <item name="android:selectableItemBackgroundBorderless">@drawable/hk_item_bg</item>
+        <item name="android:colorAccent">@color/hk_accent</item>
     </style>
 </resources>

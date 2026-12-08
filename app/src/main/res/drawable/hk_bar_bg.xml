@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Focus frame of the player's time bar (lighter than hk_item_bg: the picture stays visible behind it). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android" android:exitFadeDuration="120">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="10dp" />
+            <solid android:color="#26FF6A2B" />
+            <stroke android:width="2dp" android:color="#FFFF6A2B" />
+        </shape>
+    </item>
+    <item android:drawable="@android:color/transparent" />
+</selector>

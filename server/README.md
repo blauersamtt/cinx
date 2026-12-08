@@ -69,8 +69,9 @@ Die Verwaltung hat links eine Leiste mit allen Bereichen:
   - Das Menü sitzt links. Mit links (oder Zurück auf der Startseite) klappt es auf, mit rechts geht es zurück in die Seite.
   - Die Grösse passt sich automatisch an die Auflösung an. Unter *Einstellungen → Grösse auf dem TV* kannst du sie kleiner oder grösser stellen, je nach Bildschirm und Abstand.
   - Ein Textfeld öffnest du mit OK, danach erscheint die Tastatur.
-  - Im Player springst du mit links/rechts 10 Sekunden, mit OK erscheinen die Bedienelemente.
-  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install -r CINX-0.6.0.apk`, wenn das Entwickler-Debugging aktiv ist.
+  - Im Player springst du mit links/rechts 10 Sekunden, mit OK erscheinen die Bedienelemente. Was angewählt ist (Knöpfe, Zeitleiste, Ton und Untertitel im Zahnrad-Menü), ist orange markiert.
+  - *Anfragen* funktioniert wie Seerr: Trends, Beliebtes, „Weil du … geschaut hast“, Letzte Anfragen und eine Detailseite pro Titel (Handlung, Bewertung, Laufzeit, Trailer, „Mehr wie dieses“). Die Suche findet Filme, Serien und Hörbücher. Auf dem TV steht über der Tastatur, wie viele Treffer es gibt; mit ✓ auf der Tastatur gehst du zu den Ergebnissen.
+  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install -r CINX-0.7.0.apk`, wenn das Entwickler-Debugging aktiv ist.
   Updates: Die neue APK einfach über die alte installieren, nicht vorher deinstallieren. Profil, Server und Einstellungen bleiben. (Ab 0.4.0 tragen alle APKs dieselbe Signatur. Wer noch 0.3.x hat, muss einmal deinstallieren.)
 
 ## Von unterwegs

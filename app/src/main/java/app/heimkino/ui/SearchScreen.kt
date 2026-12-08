@@ -24,6 +24,8 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.border
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,12 +94,28 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
 @Composable
 fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
     val tv = rememberTvField()
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    // On the TV the field must stand out: orange frame when selected, thicker while typing.
+    val frame = when {
+        !tv.tv || !focused -> Modifier
+        tv.editing -> Modifier.border(3.dp, HK.Accent, RoundedCornerShape(8.dp))
+        else -> Modifier.border(2.dp, HK.Accent.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
+    }
     TextField(
         value = value,
         onValueChange = onChange,
         readOnly = tv.readOnly,
-        modifier = modifier.tvField(tv),
+        modifier = modifier.onFocusChanged { focused = it.isFocused }.then(frame).tvField(tv),
         singleLine = true,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = {
+            // Close the keyboard and go straight to the results.
+            keyboard?.hide()
+            tv.editing = false
+            if (tv.tv) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)
+        }),
         placeholder = { Text(placeholder, color = HK.Muted) },
         leadingIcon = { Icon(Icons.Rounded.Search, null) },
         trailingIcon = {

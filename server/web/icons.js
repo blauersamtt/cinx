@@ -155,16 +155,20 @@ function enhanceSelect(sel) {
   btn.className = 'fsel-btn';
   if (sel.getAttribute('aria-label')) btn.setAttribute('aria-label', sel.getAttribute('aria-label'));
   const text = document.createElement('span');
+  // data-icon="volume" etc. puts a small symbol in front (the player's sound and subtitle menus).
+  if (sel.dataset.icon) { const lead = icon(sel.dataset.icon); lead.classList.add('lead'); btn.append(lead); }
   btn.append(text, icon('chevron'));
   box.append(btn);
   const sync = () => {
     const o = sel.options[sel.selectedIndex];
     text.textContent = o ? o.textContent : '';
     btn.disabled = sel.disabled;
+    // A select hidden with .hidden hides its whole dropdown (it may be dressed up before it gets options).
+    box.classList.toggle('hidden', sel.classList.contains('hidden'));
   };
   sync();
   sel.addEventListener('change', sync);
-  new MutationObserver(sync).observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+  new MutationObserver(sync).observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'class'] });
   const close = () => { box.querySelector('.fsel-menu')?.remove(); box.classList.remove('open'); document.removeEventListener('click', outside, true); };
   const outside = (e) => { if (!box.contains(e.target)) close(); };
   btn.addEventListener('click', () => {
