@@ -2,9 +2,8 @@
 <!-- Unraid-Vorlage für den CINX-Server.
      Installation: Datei nach /boot/config/plugins/dockerMan/templates-user/my-CINX.xml kopieren,
      dann Docker → Add Container → Template "CINX" wählen.
-     Icon: Der Container liefert sein Logo selbst unter /icon.png. Steht dein Server nicht auf
-     192.168.1.165, die Adresse im Feld "Icon URL" anpassen. Der Einstellungsordner heisst
-     weiterhin appdata/heimkino, damit Profile, Geräte und Fortschritt erhalten bleiben. -->
+     Der Einstellungsordner heisst weiterhin appdata/heimkino, damit bestehende Installationen
+     Profile, Geräte und Fortschritt behalten. -->
 <Container version="2">
   <Name>CINX</Name>
   <Repository>ghcr.io/blauersamtt/cinx-server:latest</Repository>
@@ -14,12 +13,12 @@
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
   <Support/>
-  <Project/>
+  <Project>https://zerokool.ch/projekte/cinx/</Project>
   <Overview>CINX – Dein Kino. Dein Server. Privater Medienserver für die CINX-App (Android, Android TV und Browser). Spielt deine Filme und Serien aus Radarr/Sonarr ab und wandelt sie bei Bedarf live um (Intel Quick Sync / AMD). Anfragen und SABnzbd-Downloads sind in einer Oberfläche gebündelt. Ohne Konto, ohne Cloud, ohne Tracking. Einrichtung im Browser über die WebUI.</Overview>
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:8787]/admin</WebUI>
   <TemplateURL/>
-  <Icon>http://192.168.1.165:8787/icon.png</Icon>
+  <Icon>https://zerokool.ch/assets/projekte/cinx.png</Icon>
   <ExtraParams>--tmpfs /tmp/heimkino:size=4g</ExtraParams>
   <PostArgs/>
   <CPUset/>
