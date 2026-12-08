@@ -1035,6 +1035,7 @@ async function play(item, opts = {}) {
     el('div', { class: 'bottom' }, seek,
       el('div', { class: 'ctrl' },
         playBtn,
+        el('button', { class: 'iconbtn', onclick: () => closePlayer(), 'aria-label': 'Beenden', title: 'Beenden' }, icon('stop')),
         el('button', { class: 'iconbtn', onclick: () => P.seekTo(P.pos() - 10), 'aria-label': '10 Sekunden zurück' }, icon('back15')),
         el('button', { class: 'iconbtn', onclick: () => P.seekTo(P.pos() + 10), 'aria-label': '10 Sekunden vor' }, icon('fwd15')),
         time, volBox, audioSel, subSel,
@@ -1146,15 +1147,16 @@ async function play(item, opts = {}) {
     video.volume = v / 100;
     video.muted = v === 0;
     if (v) localStorage.setItem('cinx.volume', String(v));
-    localStorage.setItem('cinx.muted', video.muted ? '1' : '');
     me.showVol();
   };
   me.toggleMute = () => {
     if (video.muted || video.volume === 0) me.setVolume(Number(localStorage.getItem('cinx.volume')) || 100);
-    else { video.muted = true; localStorage.setItem('cinx.muted', '1'); me.showVol(); }
+    else { video.muted = true; me.showVol(); }
   };
-  video.volume = Math.min(1, (Number(localStorage.getItem('cinx.volume')) || 100) / 100);
-  video.muted = localStorage.getItem('cinx.muted') === '1';
+  // Every film starts with sound: muting only holds for this film, and a remembered volume is at least 20 %.
+  localStorage.removeItem('cinx.muted');
+  video.volume = Math.min(1, Math.max(20, Number(localStorage.getItem('cinx.volume')) || 100) / 100);
+  video.muted = false;
   me.showVol();
   video.addEventListener('volumechange', () => { if (P === me) me.showVol(); });
   muteBtn.addEventListener('click', () => me.toggleMute());
