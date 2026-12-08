@@ -651,3 +651,59 @@ html[data-theme="light"] .score.rt b, html[data-theme="light"] .score.tvmaze b {
 .dkicker { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
 .dkicker .kindtag { position: static; }
 .dinfo .status:empty { display: none; }
+
+/* "Auf TV abspielen": small menu with the CINX TVs that are open right now */
+.castpop { position: fixed; z-index: 120; width: min(320px, 92vw); padding: 8px; border-radius: 14px; background: rgba(24,25,30,.97); color: #EEEEF1;
+  border: 1px solid rgba(255,255,255,.10); box-shadow: 0 18px 50px rgba(0,0,0,.6); animation: fsel-in .14s ease-out; }
+.castpop-head { display: flex; align-items: center; gap: 10px; padding: 8px 10px 10px; }
+.castpop-head .ico { width: 18px; height: 18px; color: var(--accent); }
+.castpop-list { display: grid; gap: 4px; }
+.castpop-list .muted { padding: 6px 10px 10px; font-size: 14px; color: rgba(255,255,255,.6); }
+.castpop-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border: 0; border-radius: 10px; background: rgba(255,255,255,.06);
+  color: inherit; cursor: pointer; font: inherit; font-weight: 600; text-align: left; }
+.castpop-item:hover, .castpop-item:focus-visible { background: rgba(255,106,43,.25); outline: none; }
+.castpop-item .ico { width: 18px; height: 18px; color: var(--accent); }
+
+/* Seen markers on posters */
+.tile .check { width: 26px; height: 26px; top: 8px; right: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.45); }
+.seencount { position: absolute; top: 8px; right: 8px; padding: 2px 8px; border-radius: 99px; background: rgba(0,0,0,.72); color: #fff;
+  font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; backdrop-filter: blur(6px); }
+
+/* Library pages (Filme / Serien): sort bar, filters, grouped grid */
+.pill.big { padding: 9px 16px; font-weight: 700; }
+.pill.big .ico { width: 16px; height: 16px; }
+.libsort .pill.on, .libfilter .pill.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.libfilter { margin-bottom: 8px; }
+.pillsep { width: 1px; align-self: stretch; margin: 4px 6px; background: var(--line); }
+.libgroup .grid { padding: 4px 0 18px; }
+.grouphead { display: flex; align-items: baseline; gap: 10px; margin: 14px 0 8px; font-size: 18px; }
+.grouphead .muted { font-size: 13px; font-weight: 500; }
+
+/* Wide screens: the menu is a side list (like the TV app), search and profile included. */
+@media (min-width: 1000px) {
+  :root { --side: 224px; }
+  #app > main { margin-left: var(--side); }
+  .topbar, .topbar.solid { right: auto; bottom: 0; width: var(--side); flex-direction: column; align-items: stretch; gap: 14px; padding: 24px 14px 18px;
+    background: rgb(var(--bg-rgb) / .97); backdrop-filter: none; box-shadow: 1px 0 0 var(--line); overflow-y: auto; }
+  .topbar .brand { padding: 0 8px 8px; }
+  .topbar .wordmark { height: 26px; }
+  .topbar .searchbox { order: 1; }
+  .topbar .searchbox input, .topbar input { width: 100%; }
+  .topbar nav { order: 2; flex: 1; flex-direction: column; gap: 2px; }
+  .topbar nav a { padding: 10px 12px; font-size: 15px; }
+  .topbar nav a.active { box-shadow: inset 3px 0 0 var(--accent) !important; }
+  .topbar .badge { margin-left: auto; }
+  .topbar .me { order: 3; align-self: flex-start; padding: 6px 8px; }
+  .menu { position: fixed; left: 14px; right: auto; top: auto; bottom: 70px; }
+  .page, .grid { padding-top: 34px; }
+  .dhead { padding-top: 44px; }
+  .discover { padding-top: 20px; }
+}
+.me .mename { display: none; }
+@media (min-width: 1000px) { .me { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 600; } .me .mename { display: inline; } }
+@media (min-width: 1000px) { body .ab-mini { left: var(--side); } }
+@media (max-width: 760px) {
+  .libsort, .libfilter { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: -4%; padding-right: 4%; }
+  .libsort .pill, .libfilter .pill { flex: none; white-space: nowrap; }
+  .pill.big { padding: 7px 13px; }
+}

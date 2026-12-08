@@ -13,6 +13,7 @@ import app.heimkino.data.ConfigStore
 import app.heimkino.data.LegacyProgressStore
 import app.heimkino.data.Library
 import app.heimkino.data.Net
+import app.heimkino.data.Reach
 import app.heimkino.data.Progress
 import app.heimkino.data.ProgressRepo
 import app.heimkino.data.ProfileInfo
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import java.util.UUID
 
 class HeimkinoApp : Application(), SingletonImageLoader.Factory {
@@ -53,7 +56,7 @@ class HeimkinoApp : Application(), SingletonImageLoader.Factory {
             .addInterceptor { chain ->
                 val req = chain.request()
                 val cfg = container.config.value
-                val authed = if (cfg != null && cfg.hasServer && req.url.toString().startsWith(cfg.base)) {
+                val authed = if (cfg != null && cfg.hasServer && cfg.owns(req.url.toString())) {
                     req.newBuilder().apply { cfg.auth.forEach { (k, v) -> header(k, v) } }.build()
                 } else {
                     req
@@ -69,7 +72,7 @@ class HeimkinoApp : Application(), SingletonImageLoader.Factory {
 }
 
 /** Audio track and subtitle picked on a detail page, used when that title is played. */
-data class PlayChoice(val audio: Int? = null, val audioLang: String = "", val subId: String? = null, val subLang: String = "", val subLabel: String = "", val fromStart: Boolean = false)
+data class PlayChoice(val audio: Int? = null, val audioLang: String = "", val subId: String? = null, val subLang: String = "", val subLabel: String = "", val fromStart: Boolean = false, val startMs: Long? = null)
 
 /**
  * App-wide state: the saved servers, the active one with its profile, the watch progress of that profile
@@ -106,6 +109,11 @@ class AppContainer(context: Context) {
         if (isTv) "$model (TV)" else model
     }
 
+    /** Titles handed over from a phone or browser ("Auf TV abspielen"), for the UI to play. TV only. */
+    val castRequests = kotlinx.coroutines.flow.MutableSharedFlow<app.heimkino.data.CastCommand>(extraBufferCapacity = 4)
+    /** True while the app is on screen; the TV only takes hand-overs then. */
+    val foreground = MutableStateFlow(false)
+
     private var checkJob: Job? = null
     /** True while a chosen profile is being saved; late 428 answers are ignored meanwhile. */
     @Volatile private var choosing = false
@@ -119,6 +127,8 @@ class AppContainer(context: Context) {
             val fresh = cur != null && sentKey == cur.profileKey.trim()
             if (fresh && !choosing) needProfile.value = true
         }
+        if (isTv) listenForCast()
+        watchNetwork(context.applicationContext)
         scope.launch {
             // Persist the migrated list (stable ids) and a device id.
             store.update { s -> if (s.deviceId.isBlank()) s.copy(deviceId = UUID.randomUUID().toString()) else s }
@@ -154,6 +164,61 @@ class AppContainer(context: Context) {
             updateServer(cfg.id) { it.copy(shared = true, profileId = cur.id, profileName = cur.name, profileColor = cur.color, profilePin = cur.pin, kids = cur.kids, canRequest = cur.canRequest) }
         }
         afterProfile(config.value?.takeIf { it.id == cfg.id } ?: cfg)
+    }
+
+    /**
+     * TV: while CINX is open, keep one long request to the server waiting for a hand-over. A hand-over switches
+     * to the sender's profile (so the progress lands there) and is then played here on its own.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    /**
+     * Home network or on the way: whenever the phone changes network (WLAN, mobile data, Tailscale on/off),
+     * check which address of the servers answers, so the next request goes to the right one straight away.
+     */
+    private fun watchNetwork(ctx: Context) {
+        val probe = { scope.launch(Dispatchers.IO) { config.value?.base; runCatching { Reach.probe() } } }
+        probe()
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { probe() }
+                override fun onLinkPropertiesChanged(network: android.net.Network, lp: android.net.LinkProperties) { probe() }
+            })
+        }
+    }
+
+    private fun listenForCast() {
+        scope.launch {
+            kotlinx.coroutines.flow.combine(foreground, store.state.map { it.active }) { fg, cfg -> if (fg) cfg else null }
+                .distinctUntilChangedBy { it?.let { c -> "${c.id}|${c.token}|${c.serverUrl}" } }
+                .collectLatest { cfg ->
+                    if (cfg == null || !cfg.hasServer) return@collectLatest
+                    val cast = app.heimkino.data.Cast(cfg)
+                    while (true) {
+                        val cmd = try {
+                            cast.waitForCommand()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            delay(if (e is app.heimkino.data.HttpException && e.code in 401..403) 60_000 else 5_000)
+                            null
+                        }
+                        if (cmd != null) scope.launch { takeCast(cmd) }
+                    }
+                }
+        }
+    }
+
+    private suspend fun takeCast(cmd: app.heimkino.data.CastCommand) {
+        val cfg = config.value ?: return
+        val u = cmd.user
+        if (cfg.shared && u != null && cmd.profile.isNotBlank() && cfg.profileKey != cmd.profile) {
+            profileChosen(cfg, cmd.profile, u)
+            // Wait until the new profile is active (the next requests must carry it).
+            kotlinx.coroutines.withTimeoutOrNull(5_000) { config.first { it?.profileKey == cmd.profile } }
+        }
+        needProfile.value = false
+        castRequests.emit(cmd)
     }
 
     /** Called once a profile is known: refresh server info, upload old local progress once, load progress. */

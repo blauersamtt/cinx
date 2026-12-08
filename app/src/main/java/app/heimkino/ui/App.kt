@@ -1,5 +1,13 @@
 package app.heimkino.ui
 
+import androidx.compose.foundation.rememberScrollState
+
+import androidx.compose.foundation.verticalScroll
+
+import app.heimkino.data.Kind
+import app.heimkino.data.Media
+import app.heimkino.data.BooksApi
+import app.heimkino.PlayChoice
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
@@ -36,6 +44,8 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.rounded.LibraryAdd
@@ -83,12 +93,17 @@ private object Routes {
     const val BOOK_LIST = "books/list?f={f}&t={t}"
     const val NOW_PLAYING = "nowplaying"
     const val REQUEST = "request/{id}"
+    const val MOVIES = "library/movie"
+    const val SERIES = "library/series"
 }
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
 private val tabs = listOf(
     Tab(Routes.HOME, "Start", Icons.Rounded.Home),
+    // Movies and series as own pages: in the TV side menu (on phones they open from the start page).
+    Tab(Routes.MOVIES, "Filme", Icons.Rounded.Movie),
+    Tab(Routes.SERIES, "Serien", Icons.Rounded.Tv),
     Tab(Routes.BOOKS, "Hörbücher", Icons.Rounded.Headphones),
     Tab(Routes.REQUESTS, "Anfragen", Icons.Rounded.LibraryAdd),
     Tab(Routes.DOWNLOADS, "Downloads", Icons.Rounded.Download),
@@ -105,6 +120,8 @@ fun HeimkinoNav() {
     val visibleTabs = tabs.filter { t ->
         when (t.route) {
             Routes.BOOKS -> cfg.hasBooks
+            Routes.MOVIES -> app.isTv && cfg.hasRadarr
+            Routes.SERIES -> app.isTv && cfg.hasSonarr
             Routes.REQUESTS, Routes.DOWNLOADS -> cfg.canRequest
             else -> true
         }
@@ -132,6 +149,32 @@ fun HeimkinoNav() {
             nav.navigate(Routes.PROFILES) { launchSingleTop = true }
         }
     }
+    // TV: a title handed over from a phone or browser ("Auf TV abspielen") starts here on its own.
+    val castCtx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) {
+        app.castRequests.collect { cmd ->
+            val c = app.config.value ?: return@collect
+            if (cmd.from.isNotBlank()) {
+                android.widget.Toast.makeText(castCtx, "Von ${cmd.from}: ${cmd.title}", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            if (cmd.kind == "audiobook") {
+                val bookId = cmd.key.removePrefix("audiobook:")
+                val full = runCatching { BooksApi(c).item(bookId) }.getOrNull() ?: return@collect
+                app.books.play(c, full, cmd.pos, app.state.value?.bookSpeed ?: 1f)
+                nav.navigate(Routes.NOW_PLAYING) { popUpTo(Routes.HOME); launchSingleTop = true }
+            } else {
+                // Server key "movie:12" / "episode:345" -> app key "m12" / "e345".
+                val num = cmd.key.substringAfter(':').toIntOrNull() ?: return@collect
+                val key = Media.keyOf(if (cmd.kind == "movie") Kind.Movie else Kind.Episode, num)
+                app.playChoices[key] = PlayChoice(
+                    audio = cmd.audio, audioLang = cmd.audioLang, subId = cmd.subId, subLang = cmd.subLang,
+                    startMs = (cmd.pos * 1000).toLong(),
+                )
+                nav.navigate("player/$key") { popUpTo(Routes.HOME) }
+            }
+        }
+    }
+
     // A profile without request rights must not stay on those tabs.
     LaunchedEffect(cfg.canRequest, route) {
         if (!cfg.canRequest && (route == Routes.REQUESTS || route == Routes.DOWNLOADS)) {
@@ -198,6 +241,7 @@ fun HeimkinoNav() {
                     HomeScreen(
                         onOpen = { nav.navigate("detail/$it") },
                         onPlay = { nav.navigate("player/$it") },
+                        onLibrary = { k -> if (app.isTv) go(if (k == Kind.Movie) Routes.MOVIES else Routes.SERIES) else nav.navigate(if (k == Kind.Movie) Routes.MOVIES else Routes.SERIES) },
                         onSearch = { nav.navigate(Routes.SEARCH) },
                         onSettings = { nav.navigate(Routes.SETTINGS) },
                         onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } },
@@ -210,6 +254,12 @@ fun HeimkinoNav() {
                         onPlay = { id -> nav.navigate("player/$id") },
                         onOpen = { id -> nav.navigate("detail/$id") },
                     )
+                }
+                composable(Routes.MOVIES) {
+                    LibraryScreen(Kind.Movie, onOpen = { nav.navigate("detail/$it") }, onBack = { nav.popBackStack() })
+                }
+                composable(Routes.SERIES) {
+                    LibraryScreen(Kind.Series, onOpen = { nav.navigate("detail/$it") }, onBack = { nav.popBackStack() })
                 }
                 composable(Routes.PROFILES) {
                     ProfileScreen(
@@ -351,14 +401,19 @@ private fun TvRail(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         BrandMark(Modifier.padding(start = 8.dp, bottom = 12.dp).size(28.dp))
-        RailItem(Icons.Rounded.Search, "Suchen", route == Routes.SEARCH, open, if (route == Routes.SEARCH) current else null, onClick = onSearch)
-        tabs.forEach { t ->
-            RailItem(
-                t.icon, t.label, route == t.route, open, if (route == t.route) current else null,
-                badge = if (t.route == Routes.DOWNLOADS && downloads > 0) "$downloads" else null,
-            ) { onTab(t.route) }
+        // The pages scroll when the size setting makes them taller than the screen; profile and settings stay at the bottom.
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            RailItem(Icons.Rounded.Search, "Suchen", route == Routes.SEARCH, open, if (route == Routes.SEARCH) current else null, onClick = onSearch)
+            tabs.forEach { t ->
+                RailItem(
+                    t.icon, t.label, route == t.route, open, if (route == t.route) current else null,
+                    badge = if (t.route == Routes.DOWNLOADS && downloads > 0) "$downloads" else null,
+                ) { onTab(t.route) }
+            }
         }
-        Spacer(Modifier.weight(1f))
         if (showProfile) {
             RailItem(Icons.Rounded.Person, profileName.ifBlank { "Profil" }, false, open, null, avatar = profileName to profileColor, onClick = onProfiles)
         }

@@ -10,7 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaController
@@ -68,7 +68,7 @@ class BookPlayer(private val context: Context, private val scope: CoroutineScope
     private var lastReport = 0L
 
     /** Request headers (token, profile) are set before every book. */
-    private val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(10_000)
+    private val http = OkHttpDataSource.Factory(Net.client)
 
     val player: ExoPlayer by lazy {
         ExoPlayer.Builder(context)
