@@ -20,7 +20,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -397,16 +400,18 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
                 val title = item?.let { i ->
                     if (i.kind == Kind.Episode) "${i.seriesTitle} · ${i.episodeLabel} ${i.title}" else i.title
                 }.orEmpty()
-                Text(title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false))
-                if (usingHls) {
-                    Text(
-                        "  · vom Server umgewandelt",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = HK.Muted,
-                    )
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false))
+                    if (usingHls) {
+                        Text(
+                            "  · vom Server umgewandelt",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = HK.Muted,
+                            maxLines = 1,
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 // Hand the title to a TV: it continues there on its own, this device stops and is free again.
                 item?.let { m ->
                     CastButton(
@@ -426,6 +431,12 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
                         },
                         onSent = { saveProgress(); player.pause(); onExit() },
                     )
+                }
+                // Stop: ends the playback (the position is kept) and leaves the player.
+                TextButton(onClick = { player.pause(); onExit() }) {
+                    Icon(Icons.Rounded.Stop, null, tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Beenden", color = Color.White)
                 }
             }
         }
