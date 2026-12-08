@@ -71,6 +71,8 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -744,7 +746,9 @@ fun NowPlayingScreen(onBack: () -> Unit, onBook: (String) -> Unit) {
                         if (st.speakerId == null) SpeedChip(st.speed) { s -> app.books.setSpeed(s); scope.launch { app.setBookSpeed(s) } }
                         SleepChip(st) { m -> app.books.sleep(m) }
                         GlassChip(Icons.AutoMirrored.Rounded.FormatListBulleted, "Kapitel") { chapters = true }
+                        VolumeChip(st)
                         SpeakerChip(cfg, st)
+                        GlassChip(Icons.Rounded.Stop, "Beenden") { app.books.stop(); onBack() }
                     }
                     st.error?.let { e ->
                         Spacer(Modifier.height(10.dp))
@@ -848,6 +852,43 @@ private fun SpeedChip(speed: Float, onSpeed: (Float) -> Unit) {
     }
 }
 
+/**
+ * Volume: on a network speaker its own volume (via the server), here the device's media volume
+ * (the same one the volume keys change), so it also works with a TV remote that has no volume keys.
+ */
+@Composable
+private fun VolumeChip(st: BookState) {
+    val app = LocalApp.current
+    val ctx = LocalContext.current
+    val am = remember { ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager }
+    val max = remember { am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var local by remember { mutableStateOf(0) }
+    var open by remember { mutableStateOf(false) }
+    val remote = st.speakerId != null
+    fun readLocal() { local = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 / max }
+    LaunchedEffect(open) { readLocal() }
+    val v = if (remote) st.volume ?: 0 else local
+    fun change(d: Int) {
+        if (remote) app.books.setVolume((v + d).coerceIn(0, 100))
+        else {
+            am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,
+                if (d > 0) android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER, 0)
+            readLocal()
+        }
+    }
+    Box {
+        GlassChip(if (v == 0) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, "Lautstärke $v") { open = true }
+        DropdownMenu(open, { open = false }, containerColor = Color(0xFF26272D)) {
+            Text(if (remote) "LAUTSTÄRKE · ${st.speakerName ?: ""}".uppercase() else "LAUTSTÄRKE", color = Color.White.copy(alpha = 0.6f),
+                style = MaterialTheme.typography.labelSmall, letterSpacing = 1.2.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            DropdownMenuItem(text = { Text("Lauter  ($v)", color = Color.White) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, tint = Color.White) },
+                onClick = { change(5) })
+            DropdownMenuItem(text = { Text("Leiser", color = Color.White) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.VolumeDown, null, tint = Color.White) },
+                onClick = { change(-5) })
+        }
+    }
+}
+
 /** Where the book plays: this device or a network speaker (Sonos, DLNA). Bluetooth goes through the device itself. */
 @Composable
 private fun SpeakerChip(cfg: ServerConfig, st: BookState) {
@@ -887,13 +928,6 @@ private fun SpeakerChip(cfg: ServerConfig, st: BookState) {
                         onClick = { open = false; if (!on) app.books.toSpeaker(sp) },
                     )
                 }
-            }
-            if (st.speakerId != null) {
-                val v = st.volume ?: 0
-                DropdownMenuItem(text = { Text("Lauter  ($v)", color = Color.White) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, tint = Color.White) },
-                    onClick = { app.books.setVolume((v + 5).coerceAtMost(100)) })
-                DropdownMenuItem(text = { Text("Leiser", color = Color.White) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.VolumeDown, null, tint = Color.White) },
-                    onClick = { app.books.setVolume((v - 5).coerceAtLeast(0)) })
             }
             if (l != null) DropdownMenuItem(text = { Text("Neu suchen", color = Color.White.copy(alpha = 0.7f)) }, leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = Color.White.copy(alpha = 0.7f)) },
                 onClick = { refresh++ })

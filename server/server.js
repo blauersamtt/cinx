@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
 
-const VERSION = '0.6.4';
+const VERSION = '0.6.5';
 const env = (k, d = '') => (process.env[k] ?? (k === 'CINX_TOKEN' ? process.env.HEIMKINO_TOKEN : undefined) ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
@@ -1733,16 +1733,39 @@ setInterval(() => {
 
 // Browsers: one fragmented MP4 stream from position t. Seeking = new request with a new t.
 // Plays in every browser without extra libraries. Direct play is used when the browser can handle the file.
-function webStream(req, res, file, t, audio, info, e) {
-  // H.264 (8 bit) that fits the size limit is passed through unchanged: only the audio is converted.
-  // That is many times faster than re-encoding, so the browser never runs dry (which sounds choppy/"robotic").
+// H.264 (8 bit) that fits the size limit is passed through unchanged: only the audio is converted.
+// That is many times faster than re-encoding, so the browser never runs dry (which sounds choppy/"robotic").
+function webCopies(info) {
   const v = (info?.streams || []).find((x) => x.codec_type === 'video' && !x.disposition?.attached_pic);
-  const copyVideo = v && v.codec_name === 'h264' && /^yuvj?420p$/.test(v.pix_fmt || '') && (v.height || 0) <= S.maxHeight;
+  return !!(v && v.codec_name === 'h264' && /^yuvj?420p$/.test(v.pix_fmt || '') && (v.height || 0) <= S.maxHeight);
+}
+
+// A copied picture can only start at a keyframe, which may lie seconds before t. Where the stream really
+// starts (seconds from the start of the file), so the browser's clock and the subtitles match it.
+function keyframeBefore(file, t, info) {
+  if (!t) return Promise.resolve(0);
+  const start = Number(info?.format?.start_time) || 0;
+  return new Promise((resolve) => {
+    execFile(BOOT.ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0',
+      '-read_intervals', `${t}%+#40`, file], { timeout: 15_000 }, (err, out) => {
+      const kf = String(out || '').split(/\r?\n/).map((l) => l.split(',')).find((x) => x[1]?.startsWith('K'));
+      const at = kf ? Number(kf[0]) - start : NaN;
+      resolve(Number.isFinite(at) && at >= 0 && at <= t + 0.5 ? Math.round(at * 1000) / 1000 : t);
+    });
+  });
+}
+
+function webStream(req, res, file, t, audio, info, e) {
+  const copyVideo = webCopies(info);
   const run = (useHw) => {
     const hw = copyVideo ? { input: [], video: ['-c:v', 'copy'] } : hwArgs(useHw);
+    // With a copied picture the sound must start at the same keyframe (no accurate seek); otherwise the
+    // first sound frame would cover the gap and browsers play all of the sound seconds too early.
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-stats_period', '5', '-progress', 'pipe:2', ...hw.input,
-      '-ss', String(t), '-i', file, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn',
-      ...hw.video, ...(copyVideo ? [] : ['-g', '48']), ...AUDIO_ARGS,
+      // (+0.1 s: seeking exactly onto a keyframe would land on the one before, its B-frames decode earlier.)
+      ...(copyVideo ? ['-noaccurate_seek', '-ss', String(t ? t + 0.1 : 0)] : ['-ss', String(t)]), '-i', file, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn',
+      // No first_pts=0 with a copied picture: it would cut the sound's lead-in and shift it against the picture.
+      ...hw.video, ...(copyVideo ? [] : ['-g', '48']), ...(copyVideo ? AUDIO_ARGS.map((x) => x.replace(':first_pts=0', '')) : AUDIO_ARGS),
       '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'];
     const proc = spawn(BOOT.ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let started = false; let errText = ''; let warned = false; const since = Date.now();
@@ -2378,6 +2401,14 @@ async function handle(req, res) {
       }).catch(() => {});
     }
     return serveFile(req, res, file);
+  }
+  if ((m = /^\/webstream\/(movie|episode)\/(\d+)\/start$/.exec(p))) {
+    // Where a web stream from t really begins (see keyframeBefore); the player asks first and then loads from there.
+    await checkAllowed(user, m[1], m[2]);
+    const t = Math.max(0, Number(url.searchParams.get('t')) || 0);
+    const file = await mediaFile(m[1], m[2]);
+    const info = await probe(file).catch(() => null);
+    return send(res, 200, { t: webCopies(info) ? await keyframeBefore(file, t, info) : t });
   }
   if ((m = /^\/webstream\/(movie|episode)\/(\d+)$/.exec(p))) {
     await checkAllowed(user, m[1], m[2]);

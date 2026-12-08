@@ -808,3 +808,11 @@ main { padding-top: var(--sa-t); padding-left: var(--sa-l); padding-right: var(-
 }
 /* No rubber-band bounce of the whole app when it runs from the home screen */
 @media (display-mode: standalone) { html, body { overscroll-behavior-y: none; } }
+
+/* Video player volume */
+.player .volbox { display: flex; align-items: center; gap: 4px; }
+.player .vol { width: 96px; height: 4px; padding: 0; border: 0; border-radius: 2px; cursor: pointer; -webkit-appearance: none; appearance: none;
+  background: linear-gradient(to right, var(--accent) var(--v, 100%), rgba(255,255,255,.25) var(--v, 100%)); }
+.player .vol::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 0; }
+.player .vol::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 0; }
+@media (max-width: 560px) { .player .vol { width: 64px; } }

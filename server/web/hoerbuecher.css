@@ -279,3 +279,8 @@ body.ab-now-open { overflow: hidden; }
 .ab-pop-vol .ico { width: 16px; height: 16px; flex: none; color: rgba(255, 255, 255, .7); }
 .ab-vol { flex: 1; accent-color: #FFB238; background: none; border: 0; padding: 0; }
 .ab-pop-small { font-size: 13px; color: rgba(255, 255, 255, .7); }
+
+.ab-vol-step { background: none; border: 0; color: inherit; padding: 4px; cursor: pointer; display: grid; place-items: center; border-radius: 50%; }
+.ab-vol-step:hover, .ab-vol-step:focus-visible { background: rgba(255,255,255,.1); }
+.ab-vol-step svg { width: 18px; height: 18px; }
+.ab-vol-val { min-width: 2.2em; text-align: right; font-variant-numeric: tabular-nums; }
