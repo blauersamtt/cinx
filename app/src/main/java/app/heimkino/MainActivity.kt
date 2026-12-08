@@ -41,6 +41,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as HeimkinoApp).container.foreground.value = true
+    }
+
+    override fun onStop() {
+        (application as HeimkinoApp).container.foreground.value = false
+        super.onStop()
+    }
+
     /** Status and navigation bar icons dark on the light theme, light on the dark one. */
     private fun applyBars(light: Boolean) {
         val style = if (light) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT) else SystemBarStyle.dark(Color.TRANSPARENT)

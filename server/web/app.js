@@ -152,7 +152,7 @@ function topbarUser() {
   const u = state.info?.user;
   const b = $('me');
   b.textContent = '';
-  if (u) { b.append(avatar(u, 'mini')); b.title = u.name; }
+  if (u) { b.append(avatar(u, 'mini'), el('span', { class: 'mename' }, u.name)); b.title = u.name; }
   const req = !!u?.canRequest;
   show('navReq', req && (state.info.radarr || state.info.sonarr));
   show('navDl', req && state.info.sab);
@@ -345,6 +345,12 @@ function progressBar(key) {
   return el('div', { class: 'bar' }, el('i', { style: { width: `${Math.min(100, (p.pos / p.dur) * 100)}%` } }));
 }
 
+/** How many episodes of a series this profile has watched (from the progress list). */
+function seenEpisodes(seriesId) {
+  let n = 0;
+  for (const [k, v] of Object.entries(progress.data || {})) if (v.watched && k.startsWith('episode:') && Number(v.seriesId) === Number(seriesId)) n++;
+  return n;
+}
 function tile(item, { wide = false, sub = null, onclick, kindtag = false } = {}) {
   const p = progress.get(item.key);
   const img = wide ? (item.thumb || item.backdrop || item.poster) : item.poster;
@@ -352,7 +358,14 @@ function tile(item, { wide = false, sub = null, onclick, kindtag = false } = {})
   if (!img) box.append(el('div', { class: 'fallback' }, item.title));
   const bar = progressBar(item.key);
   if (bar) box.append(bar);
-  if (p && p.watched && item.kind !== 'series') box.append(el('div', { class: 'check' }, icon('check')));
+  if (p && p.watched && item.kind !== 'series') box.append(el('div', { class: 'check', title: 'Gesehen' }, icon('check')));
+  // Series: a check when every episode was watched, "3/10" while on the way.
+  if (item.kind === 'series' && item.raw) {
+    const total = item.raw.statistics?.episodeFileCount || 0;
+    const seen = seenEpisodes(item.id);
+    if (total > 0 && seen >= total) box.append(el('div', { class: 'check', title: 'Alle Folgen gesehen' }, icon('check')));
+    else if (seen > 0) box.append(el('div', { class: 'seencount', title: `${seen} von ${total} Folgen gesehen` }, total ? `${seen}/${total}` : String(seen)));
+  }
   if (kindtag) box.append(el('span', { class: `kindtag ${item.kind}` }, item.kind === 'movie' ? 'FILM' : 'SERIE'));
   return el('button', { class: `tile${wide ? ' wide' : ''}`, onclick: onclick || (() => { location.hash = href(item); }), title: item.title },
     box, el('div', { class: 't' }, item.title), sub ? el('div', { class: 's' }, sub) : null);
@@ -490,30 +503,73 @@ function heroBlock(item) {
         el('a', { class: 'btn glass', href: href(item) }, lbl('info', 'Mehr Infos')))));
 }
 
+/** Seen state of a title for the filter: unseen, started or seen (series count their episodes). */
+function seenState(item) {
+  if (item.kind === 'series') {
+    const total = item.raw?.statistics?.episodeFileCount || 0;
+    const n = seenEpisodes(item.id);
+    if (total > 0 && n >= total) return 'seen';
+    const started = Object.values(progress.data || {}).some((v) => Number(v.seriesId) === Number(item.id) && !v.watched && v.pos > 60);
+    return n > 0 || started ? 'started' : 'unseen';
+  }
+  const p = progress.get(item.key);
+  return p?.watched ? 'seen' : p && p.pos > 60 ? 'started' : 'unseen';
+}
+
+const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const monthOf = (iso) => { const d = new Date(String(iso || '').slice(0, 10)); return Number.isNaN(d.getTime()) ? 'Früher' : `${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
+const sortTitle = (t) => String(t || '').trim().replace(/^(der|die|das|the|a|an|ein|eine)\s+/i, '');
+
+/** All movies or series: sorting with headings (month added, year, letter), filters for seen state and genre. */
 async function renderGrid(kind) {
   await loadLibrary();
   const list = kind === 'movie' ? state.movies : state.series;
   const v = view();
   v.textContent = '';
-  const genres = [...new Set(list.flatMap((x) => x.genres))].sort();
-  let active = '';
-  let sort = 'title';
-  const grid = el('div', { class: 'grid', style: { paddingTop: '10px' } });
-  const pills = el('div', { class: 'pills' });
-  const sortSel = el('select', { class: 'sortsel', 'aria-label': 'Sortieren', onchange: (e) => { sort = e.target.value; draw(); } },
-    el('option', { value: 'title' }, 'A–Z'), el('option', { value: 'added' }, 'Zuletzt hinzugefügt'),
-    el('option', { value: 'year' }, 'Erscheinungsjahr'), el('option', { value: 'rating' }, 'Bewertung'));
-  const sorters = { title: (a, b) => a.title.localeCompare(b.title, 'de'), added: byAdded, year: (a, b) => (b.year || 0) - (a.year || 0), rating: (a, b) => b.rating - a.rating };
+  const genreCount = {};
+  list.forEach((x) => x.genres.forEach((g) => { genreCount[g] = (genreCount[g] || 0) + 1; }));
+  const genres = Object.keys(genreCount).sort((a, b) => genreCount[b] - genreCount[a] || a.localeCompare(b, 'de'));
+  const saved = JSON.parse(sessionStorage.getItem(`hk.lib.${kind}`) || '{}');
+  let sort = saved.sort || 'added';
+  let seen = saved.seen || 'all';
+  let genre = saved.genre || '';
+  const SORTS = [['added', 'Neu hinzugefügt', 'calendar'], ['year', 'Erscheinungsjahr', 'clock'], ['title', 'A–Z', 'list'], ['rating', 'Bewertung', 'star']];
+  const SEEN = [['all', 'Alle'], ['unseen', 'Ungesehen'], ['started', 'Angefangen'], ['seen', 'Gesehen']];
+  const sortBar = el('div', { class: 'pills libsort' });
+  const filterBar = el('div', { class: 'pills libfilter' });
+  const count = el('span', { class: 'muted' });
+  const body = el('div', { class: 'libgroups' });
+  const groupsOf = (items) => {
+    const by = (keyFn) => { const m = new Map(); items.forEach((x) => { const k = keyFn(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); }); return [...m]; };
+    if (sort === 'added') return by((x) => monthOf(x.added));
+    if (sort === 'year') return by((x) => (x.year ? String(x.year) : 'Ohne Jahr'));
+    if (sort === 'title') return by((x) => { const c = sortTitle(x.title).charAt(0).toUpperCase(); return /\p{L}/u.test(c) ? c : '#'; });
+    return [[null, items]];
+  };
+  const sorters = {
+    added: byAdded,
+    year: (a, b) => (b.year || 0) - (a.year || 0) || a.title.localeCompare(b.title, 'de'),
+    title: (a, b) => sortTitle(a.title).localeCompare(sortTitle(b.title), 'de'),
+    rating: (a, b) => (b.rating || 0) - (a.rating || 0),
+  };
   const draw = () => {
-    pills.textContent = '';
-    ['', ...genres].forEach((g) => pills.append(el('button', { class: `pill${g === active ? ' on' : ''}`, onclick: () => { active = g; draw(); } }, g || 'Alle')));
-    grid.textContent = '';
-    list.filter((x) => !active || x.genres.includes(active)).sort(sorters[sort])
-      .forEach((x) => grid.append(tile(x, { sub: x.year ? String(x.year) : null })));
+    sessionStorage.setItem(`hk.lib.${kind}`, JSON.stringify({ sort, seen, genre }));
+    sortBar.replaceChildren(...SORTS.map(([k, label, ico]) => el('button', { class: `pill big${sort === k ? ' on' : ''}`, onclick: () => { sort = k; draw(); } }, icon(ico), label)));
+    filterBar.replaceChildren(
+      ...SEEN.map(([k, label]) => el('button', { class: `pill${seen === k ? ' on' : ''}`, onclick: () => { seen = k; draw(); } }, label)),
+      el('span', { class: 'pillsep' }),
+      el('button', { class: `pill${!genre ? ' on' : ''}`, onclick: () => { genre = ''; draw(); } }, 'Alle Genres'),
+      ...genres.map((g) => el('button', { class: `pill dim${genre === g ? ' on' : ''}`, onclick: () => { genre = genre === g ? '' : g; draw(); } }, g)));
+    const shown = list.filter((x) => (!genre || x.genres.includes(genre)) && (seen === 'all' || seenState(x) === seen)).sort(sorters[sort]);
+    count.textContent = `${shown.length} Titel`;
+    body.replaceChildren(...(shown.length ? groupsOf(shown).map(([head, items]) => el('section', { class: 'libgroup' },
+      head ? el('h3', { class: 'grouphead' }, head, el('span', { class: 'muted' }, String(items.length))) : null,
+      el('div', { class: 'grid' }, ...items.map((x) => tile(x, { sub: x.year ? String(x.year) : null })))))
+      : [el('p', { class: 'muted', style: { padding: '24px 0' } }, 'Nichts gefunden. Probier einen anderen Filter.')]));
   };
   draw();
-  v.append(el('div', { class: 'page' }, el('div', { class: 'pagehead' }, el('h2', {}, kind === 'movie' ? 'Filme' : 'Serien'),
-    el('span', { class: 'muted' }, `${list.length} Titel`), sortSel), pills), grid);
+  v.append(el('div', { class: 'page' }, el('div', { class: 'pagehead' }, el('h2', {}, kind === 'movie' ? 'Filme' : 'Serien'), count),
+    sortBar, filterBar, body));
 }
 
 const fold = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -957,7 +1013,16 @@ async function play(item, opts = {}) {
   const ui = el('div', { class: 'ui' },
     el('div', { class: 'top' },
       el('button', { class: 'iconbtn', onclick: () => closePlayer(), 'aria-label': 'Zurück' }, '←'),
-      title, modeLabel),
+      title, modeLabel,
+      el('button', { class: 'iconbtn', 'aria-label': 'Auf TV abspielen', title: 'Auf TV abspielen', onclick: (e) => {
+        e.stopPropagation();
+        castMenu(e.currentTarget, () => ({
+          kind: item.kind === 'movie' ? 'movie' : 'episode', key: item.key || `${item.kind === 'movie' ? 'movie' : 'episode'}:${item.id}`,
+          title: item.kind === 'episode' ? `${item.seriesTitle} · ${SxE(item)} ${item.title}` : item.title,
+          pos: P ? P.pos() : 0, audio: P ? P.audio : null, subId: P?.sub || null,
+          ...(() => { try { return { audioLang: info?.audio?.[P.audio]?.language || '', subLang: info?.subtitles?.find((x) => x.id === P.sub)?.language || '' }; } catch { return {}; } })(),
+        }), () => closePlayer());
+      } }, icon('tv'))),
     el('div', { class: 'bottom' }, seek,
       el('div', { class: 'ctrl' },
         playBtn,
@@ -1069,6 +1134,39 @@ function playerError(msg) {
   const root = $('player');
   root.querySelector('.spinner')?.remove();
   root.append(el('div', { class: 'err' }, el('div', {}, el('p', {}, msg), el('button', { class: 'btn', onclick: () => closePlayer() }, 'Zurück'))));
+}
+
+// ---------------------------------------------------------------- "Auf TV abspielen"
+// The title goes to a CINX TV that is open right now; the TV plays it on its own and this page stops,
+// so the browser is free again. payload() returns {kind, key, title, pos, audio?, audioLang?, subId?, subLang?}.
+async function castMenu(anchor, payload, onSent) {
+  document.querySelector('.castpop')?.remove();
+  const pop = el('div', { class: 'castpop', role: 'menu' }, el('div', { class: 'castpop-head' }, icon('tv'), el('b', {}, 'Auf TV abspielen')));
+  const list = el('div', { class: 'castpop-list' }, el('div', { class: 'muted' }, 'Suche Fernseher …'));
+  pop.append(list);
+  const r = anchor.getBoundingClientRect();
+  pop.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+  if (r.top > innerHeight / 2) pop.style.bottom = `${innerHeight - r.top + 8}px`; else pop.style.top = `${r.bottom + 8}px`;
+  document.body.append(pop);
+  const close = () => { pop.remove(); document.removeEventListener('click', outside, true); };
+  const outside = (e) => { if (!pop.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) close(); };
+  setTimeout(() => document.addEventListener('click', outside, true), 0);
+  let targets = [];
+  try { targets = await api('/api/cast/targets'); } catch (err) { list.replaceChildren(el('div', { class: 'muted' }, err.message)); return; }
+  if (!targets.length) {
+    list.replaceChildren(el('div', { class: 'muted' }, 'Kein CINX-Fernseher gefunden. Öffne CINX auf dem TV, dann erscheint er hier.'));
+    return;
+  }
+  list.replaceChildren(...targets.map((t) => el('button', { class: 'castpop-item', onclick: async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try {
+      const res = await api('/api/cast/send', { method: 'POST', body: { target: t.id, ...payload() } });
+      close();
+      toast(`Läuft jetzt auf ${res.target || t.name}`);
+      onSent();
+    } catch (err) { b.disabled = false; toast(err.message); }
+  } }, icon('tv'), el('span', {}, t.name))));
+  list.querySelector('button')?.focus();
 }
 
 function closePlayer(reroute = true) {
@@ -1830,7 +1928,7 @@ async function boot() {
 const MODULES = {};
 document.querySelectorAll('#nav a[data-ico]').forEach((a) => a.prepend(icon(a.dataset.ico)));
 window.CINX = {
-  $, el, put, bg, remote, api, toast, show, view, state, progress, QUIET, closeModal, icon: window.icon, loadLibrary,
+  $, el, put, bg, remote, api, toast, show, view, state, progress, QUIET, closeModal, icon: window.icon, loadLibrary, castMenu,
   onInfo: [],
   section(name, render) { MODULES[name] = render; },
 };

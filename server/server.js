@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const env = (k, d = '') => (process.env[k] ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
@@ -236,6 +236,16 @@ function profileOf(req, device) {
   if (S.users.length === 1 || device.legacy || device.id === 'admin') return owner();
   return null;
 }
+
+// TVs that can receive "Auf TV abspielen": seen while they wait for a hand-over.
+const CAST = new Map(); // device id -> { device, waiting: [fn], queue: [cmd], seen }
+function castReceiver(device) {
+  let r = CAST.get(device.id);
+  if (!r) { r = { device, waiting: [], queue: [], seen: 0 }; CAST.set(device.id, r); }
+  r.device = device; r.seen = Date.now();
+  return r;
+}
+const castOnline = (r) => r.waiting.length > 0 || Date.now() - r.seen < 40_000;
 
 // Age ratings: German FSK numbers or US ratings (Radarr/Sonarr use the country set there).
 const US_AGE = { G: 0, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 6, 'TV-Y7-FV': 6, PG: 6, 'TV-PG': 6, 'PG-13': 12, 'TV-14': 12, R: 16, 'TV-MA': 16, 'NC-17': 18 };
@@ -2142,6 +2152,53 @@ async function handle(req, res) {
     const key = `${u.id}.${sign(`p.${u.id}`)}`;
     return send(res, 200, { profile: key, user: publicUser(u) }, undefined,
       { 'Set-Cookie': `hk_profile=${key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${365 * 86400}` });
+  }
+
+  // ---- "Auf TV abspielen": a phone or browser hands a title to a CINX TV, which then plays it on its own.
+  // The TV app keeps one long request open (/api/cast/wait); a hand-over answers it. Nothing stays connected
+  // afterwards, so the sender is free again right away. Waiting works before a profile is picked.
+  if (p === '/api/cast/wait' && req.method === 'GET') {
+    if (role !== 'app' || device.legacy) throw new HttpError(403, 'Nur für gekoppelte Apps');
+    const r = castReceiver(device);
+    const next = r.queue.shift();
+    if (next) return send(res, 200, next);
+    return new Promise((resolve) => {
+      const done = (cmd) => {
+        clearTimeout(timer); r.waiting = r.waiting.filter((w) => w !== done);
+        if (!res.writableEnded) send(res, 200, cmd || {});
+        resolve();
+      };
+      const timer = setTimeout(() => done(null), 25_000);
+      r.waiting.push(done);
+      req.on('close', () => { if (!res.writableEnded) { clearTimeout(timer); r.waiting = r.waiting.filter((w) => w !== done); resolve(); } });
+    });
+  }
+  if (p === '/api/cast/targets' && req.method === 'GET') {
+    return send(res, 200, [...CAST.values()].filter((r) => r.device.id !== device.id && castOnline(r))
+      .map((r) => ({ id: r.device.id, name: r.device.name })));
+  }
+  if (p === '/api/cast/send' && req.method === 'POST') {
+    if (!user) return send(res, 428, { error: 'Bitte Profil wählen', profileRequired: true });
+    const b = await readJson(req);
+    const r = CAST.get(String(b.target || ''));
+    if (!r || !castOnline(r)) throw new HttpError(404, 'Der Fernseher ist gerade nicht erreichbar. Läuft CINX dort?');
+    const kind = String(b.kind || '');
+    const key = String(b.key || '');
+    if (!['movie', 'episode', 'audiobook'].includes(kind) || !KEY_RE.test(key) || !key.startsWith(`${kind}:`)) throw new HttpError(400, 'Ungültiger Titel');
+    if (kind !== 'audiobook') await checkAllowed(user, kind, Number(key.split(':')[1]));
+    const cmd = {
+      id: newId(), kind, key, title: String(b.title || '').slice(0, 200),
+      pos: Math.max(0, Number(b.pos) || 0),
+      audio: Number.isInteger(b.audio) ? b.audio : null, audioLang: String(b.audioLang || '').slice(0, 12),
+      subId: b.subId == null ? null : String(b.subId).slice(0, 40), subLang: String(b.subLang || '').slice(0, 12),
+      // The TV plays for the sender's profile, so the progress lands where it belongs.
+      profile: `${user.id}.${sign(`p.${user.id}`)}`, user: publicUser(user), from: device.name, at: Date.now(),
+    };
+    r.queue = r.queue.filter((c) => Date.now() - c.at < 60_000).slice(-2);
+    const w = r.waiting.shift();
+    if (w) w(cmd); else r.queue.push(cmd);
+    log(`Auf TV: ${cmd.title || key} von ${user.name} (${device.name}) an ${r.device.name}`);
+    return send(res, 200, { ok: true, target: r.device.name });
   }
 
   // Everything that shows or plays content needs a profile (images do not).

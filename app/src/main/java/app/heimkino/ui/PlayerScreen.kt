@@ -1,5 +1,7 @@
 package app.heimkino.ui
 
+import app.heimkino.data.Cast
+import app.heimkino.data.Net
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -13,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -47,7 +50,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -89,7 +92,8 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
     // Picked on the detail page; "von vorne" is a one-shot flag.
     val initialChoice = remember(id) {
         val c = app.playChoices[id]
-        if (c?.fromStart == true) app.playChoices[id] = c.copy(fromStart = false)
+        // One-shot flags: "von vorne" and the start point of a title handed over from another device.
+        if (c != null && (c.fromStart || c.startMs != null)) app.playChoices[id] = c.copy(fromStart = false, startMs = null)
         c
     }
     var choice by remember { mutableStateOf(initialChoice) }
@@ -103,9 +107,9 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
     var startMs by remember { mutableStateOf(0L) }
 
     val player = remember {
-        val http = DefaultHttpDataSource.Factory()
+        // Through the app's own client: when the home address stops answering mid-film, it continues over Tailscale.
+        val http = OkHttpDataSource.Factory(Net.client)
             .setDefaultRequestProperties(cfg.auth)
-            .setAllowCrossProtocolRedirects(true)
         val renderers = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         ExoPlayer.Builder(context, renderers)
@@ -311,7 +315,8 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
         }
         app.refreshProgress()
         val saved = app.progress.value[loaded.key]
-        startMs = if (saved?.resumable == true && initialChoice?.fromStart != true) saved.positionMs else 0L
+        startMs = initialChoice?.startMs
+            ?: if (saved?.resumable == true && initialChoice?.fromStart != true) saved.positionMs else 0L
         player.setMediaItem(mediaItem(lib.streamUrl(loaded.kind, loaded.id), hls = false), startMs)
         player.prepare()
         player.playWhenReady = true
@@ -392,12 +397,34 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
                 val title = item?.let { i ->
                     if (i.kind == Kind.Episode) "${i.seriesTitle} · ${i.episodeLabel} ${i.title}" else i.title
                 }.orEmpty()
-                Text(title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false))
                 if (usingHls) {
                     Text(
                         "  · vom Server umgewandelt",
                         style = MaterialTheme.typography.bodySmall,
                         color = HK.Muted,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                // Hand the title to a TV: it continues there on its own, this device stops and is free again.
+                item?.let { m ->
+                    CastButton(
+                        send = { t ->
+                            val audioLang = player.currentTracks.groups
+                                .firstOrNull { g -> g.type == C.TRACK_TYPE_AUDIO && g.isSelected }
+                                ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { i -> g.getTrackFormat(i).language } }
+                                .orEmpty()
+                            val c = choice
+                            Cast(cfg).send(
+                                target = t.id, kind = if (m.kind == Kind.Movie) "movie" else "episode",
+                                key = "${if (m.kind == Kind.Movie) "movie" else "episode"}:${m.id}",
+                                title = title, posSec = player.currentPosition.coerceAtLeast(0) / 1000.0,
+                                audio = c?.audio, audioLang = audioLang.ifBlank { c?.audioLang.orEmpty() },
+                                subId = c?.subId, subLang = c?.subLang.orEmpty(),
+                            )
+                        },
+                        onSent = { saveProgress(); player.pause(); onExit() },
                     )
                 }
             }

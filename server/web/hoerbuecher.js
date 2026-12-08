@@ -841,6 +841,12 @@
       n.rateBtn = el('button', { class: 'ab-pill', 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); this.menu('rate'); } }, ico('gauge'), el('span'));
       n.sleepBtn = el('button', { class: 'ab-pill', 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); this.menu('sleep'); } }, ico('sleep'), el('span'));
       n.chapBtn = el('button', { class: 'ab-pill', onclick: () => this.togglePanel() }, ico('list'), el('span', {}, 'Kapitel'));
+      // Continue on a CINX TV: it plays on its own, this page stops.
+      n.castBtn = el('button', { class: 'ab-pill', onclick: (e) => {
+        e.stopPropagation();
+        const b = player.book; if (!b) return;
+        C.castMenu(e.currentTarget, () => ({ kind: 'audiobook', key: `audiobook:${b.id}`, title: b.title, pos: player.time }), () => player.stop());
+      } }, ico('tv'), el('span', {}, 'Auf TV'));
       n.pop = el('div', { class: 'ab-pop hidden', role: 'menu' });
       n.list = el('div', { class: 'ab-panel-list' });
       n.panel = el('aside', { class: 'ab-panel', 'aria-label': 'Kapitel' },
@@ -877,7 +883,7 @@
             n.play,
             el('button', { class: 'ab-now-icon ab-skip', 'aria-label': '30 Sekunden vor', title: '30 Sekunden vor', onclick: () => player.skip(30) }, ico('fwd15'), el('span', {}, '30')),
             el('button', { class: 'ab-now-icon', 'aria-label': 'Nächstes Kapitel', title: 'Nächstes Kapitel', onclick: () => player.nextChapter() }, ico('skipForward'))),
-          el('div', { class: 'ab-now-extra' }, n.rateBtn, n.sleepBtn, n.chapBtn, n.pop),
+          el('div', { class: 'ab-now-extra' }, n.rateBtn, n.sleepBtn, n.chapBtn, n.castBtn, n.pop),
           n.total),
         n.panel);
       document.body.append(this.nowEl);

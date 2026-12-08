@@ -86,7 +86,7 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(results, key = { it.key }) { PosterCard(it.poster, it.title, width = null) { onOpen(it.key) } }
+            items(results, key = { it.key }) { PosterCard(it.poster, it.title, width = null, badge = { WatchedMark(it) }) { onOpen(it.key) } }
         }
     }
 }

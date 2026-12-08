@@ -84,7 +84,7 @@ private data class Tile(val key: String, val image: String?, val title: String, 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(onOpen: (String) -> Unit, onPlay: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit, onProfiles: () -> Unit) {
+fun HomeScreen(onOpen: (String) -> Unit, onPlay: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit, onProfiles: () -> Unit, onLibrary: (Kind) -> Unit = {}) {
     val cfg = rememberConfig()
     val app = LocalApp.current
     if (!cfg.hasServer) {
@@ -167,9 +167,9 @@ fun HomeScreen(onOpen: (String) -> Unit, onPlay: (String) -> Unit, onSearch: () 
         }
         d == null -> LoadingBox()
         // No pull-to-refresh on a TV: D-pad scrolling at the top would trigger its indicator.
-        app.isTv -> HomeContent(lib, d, progress, episodeInfo, nextUp, filter, { filter = it }, onOpen, onPlay, onSearch, onSettings, onProfiles)
+        app.isTv -> HomeContent(lib, d, progress, episodeInfo, nextUp, filter, { filter = it }, onOpen, onPlay, onSearch, onSettings, onProfiles, onLibrary)
         else -> PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; reload++; app.scope.launch { app.refreshProgress() } }) {
-            HomeContent(lib, d, progress, episodeInfo, nextUp, filter, { filter = it }, onOpen, onPlay, onSearch, onSettings, onProfiles)
+            HomeContent(lib, d, progress, episodeInfo, nextUp, filter, { filter = it }, onOpen, onPlay, onSearch, onSettings, onProfiles, onLibrary)
         }
     }
 }
@@ -188,6 +188,7 @@ private fun HomeContent(
     onSearch: () -> Unit,
     onSettings: () -> Unit,
     onProfiles: () -> Unit,
+    onLibrary: (Kind) -> Unit,
 ) {
     val movies = if (filter == Filter.Series) emptyList() else d.movies
     val series = if (filter == Filter.Movies) emptyList() else d.series
@@ -256,8 +257,9 @@ private fun HomeContent(
                             }
                         }
                     }
-                    if (filter != Filter.Movies && d.series.isNotEmpty()) Pill("Serien", filter == Filter.Series) { setFilter(Filter.Series) }
-                    if (filter != Filter.Series && d.movies.isNotEmpty()) Pill("Filme", filter == Filter.Movies) { setFilter(Filter.Movies) }
+                    // All series / all movies: own page with sorting and filters.
+                    if (filter != Filter.Movies && d.series.isNotEmpty()) Pill("Serien") { onLibrary(Kind.Series) }
+                    if (filter != Filter.Series && d.movies.isNotEmpty()) Pill("Filme") { onLibrary(Kind.Movie) }
                 }
                 if (hero != null) {
                     val heroProgress = progress[hero.key]
@@ -381,7 +383,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.posterRow(
     item(key = title) {
         Section(title) {
             items(list, key = { it.key }) { m ->
-                PosterCard(m.poster, m.title, badge = if (kindTag) ({ KindTag(m.kind) }) else null) { onOpen(m.key) }
+                PosterCard(m.poster, m.title, badge = { if (kindTag) KindTag(m.kind); WatchedMark(m) }) { onOpen(m.key) }
             }
         }
     }

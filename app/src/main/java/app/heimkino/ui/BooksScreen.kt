@@ -1,5 +1,6 @@
 package app.heimkino.ui
 
+import app.heimkino.data.Cast
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -648,7 +649,7 @@ private fun speedLabel(s: Float) = String.format(Locale.GERMAN, "%.2f", s).trimE
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(onBack: () -> Unit, onBook: (String) -> Unit) {
-    val (_, api) = rememberBooksApi()
+    val (cfg, api) = rememberBooksApi()
     val app = LocalApp.current
     val st by app.books.state.collectAsState()
     val b = st.book
@@ -674,11 +675,23 @@ fun NowPlayingScreen(onBack: () -> Unit, onBook: (String) -> Unit) {
             val cover = @Composable { CoverPulse(b, api, coverSize, st.playing, base) }
             val controls = @Composable {
                 Column(Modifier.fillMaxWidth()) {
-                    Text(
-                        b.title, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { onBook(b.id) },
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            b.title, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).clickable { onBook(b.id) },
+                        )
+                        // Continue on a TV: this device stops, the TV plays on its own.
+                        CastButton(
+                            send = { t ->
+                                Cast(cfg).send(
+                                    target = t.id, kind = "audiobook", key = "audiobook:${b.id}", title = b.title,
+                                    posSec = app.books.state.value.position,
+                                )
+                            },
+                            onSent = { app.books.stop(); onBack() },
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         listOfNotNull(b.author.ifBlank { null }, ch?.title?.ifBlank { null }).joinToString("  ·  "),

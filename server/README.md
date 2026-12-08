@@ -62,16 +62,19 @@ Die Verwaltung hat links eine Leiste mit allen Bereichen:
 
 ## Apps verbinden
 
-- **Browser:** Öffne `http://SERVER-IP:8787`. Melde dich mit einem Kopplungscode an, oder mit dem Admin-Passwort.
-- **Android / Android TV:** Installiere die APK (`CINX-x.y.z.apk`). Tippe auf *Server hinzufügen*, trage die Adresse `http://SERVER-IP:8787` und den 6-stelligen Code ein. Du kannst mehrere Server hinzufügen und in den Einstellungen zwischen ihnen wechseln.
+- **Browser:** Öffne `http://SERVER-IP:8787`. Melde dich mit einem Kopplungscode an, oder mit dem Admin-Passwort. Auf grossen Bildschirmen steht das Menü als Liste links, auf dem Handy unten.
+- **Android / Android TV:** Installiere die APK (`CINX-x.y.z.apk`). Tippe auf *Server hinzufügen*, trage die Adresse `http://SERVER-IP:8787` und den 6-stelligen Code ein. Optional trägst du eine *Adresse unterwegs* ein (Tailscale, siehe unten): Dann wechselt die App selbst zwischen beiden. Du kannst mehrere Server hinzufügen und in den Einstellungen zwischen ihnen wechseln.
   Ist Audiobookshelf eingerichtet, zeigt die App den Tab *Hörbücher*. Hörbücher laufen im Hintergrund weiter, mit Steuerung in der Benachrichtigung und auf dem Sperrbildschirm. Das Design (System, Dunkel, Hell) stellst du in den Einstellungen unter *Darstellung* ein.
   Auf dem Fernseher bedienst du alles mit der Fernbedienung:
   - Das Menü sitzt links. Mit links (oder Zurück auf der Startseite) klappt es auf, mit rechts geht es zurück in die Seite.
   - Die Grösse passt sich automatisch an die Auflösung an. Unter *Einstellungen → Grösse auf dem TV* kannst du sie kleiner oder grösser stellen, je nach Bildschirm und Abstand.
   - Ein Textfeld öffnest du mit OK, danach erscheint die Tastatur.
   - Im Player springst du mit links/rechts 10 Sekunden, mit OK erscheinen die Bedienelemente. Was angewählt ist (Knöpfe, Zeitleiste, Ton und Untertitel im Zahnrad-Menü), ist orange markiert.
+  - *Filme* und *Serien* stehen im Menü. Sortieren nach Neu hinzugefügt (nach Monat), Erscheinungsjahr, A–Z oder Bewertung; filtern nach Ungesehen, Angefangen, Gesehen und Genre. Das gibt es genauso im Browser.
+  - Gesehenes ist mit einem orangen Haken markiert; bei Serien steht „3/10“, solange noch Folgen fehlen.
+  - *Auf TV abspielen:* Im Player (Handy und Browser) und bei Hörbüchern gibt es den TV-Knopf. Er zeigt jeden Fernseher, auf dem CINX gerade offen ist. Der Titel läuft dann auf dem TV an derselben Stelle weiter, mit derselben Tonspur und denselben Untertiteln, und das Handy ist sofort wieder frei. Der TV muss als eigenes Gerät gekoppelt sein.
   - *Anfragen* funktioniert wie Seerr: Trends, Beliebtes, „Weil du … geschaut hast“, Letzte Anfragen und eine Detailseite pro Titel (Handlung, Bewertung, Laufzeit, Trailer, „Mehr wie dieses“). Die Suche findet Filme, Serien und Hörbücher. Auf dem TV steht über der Tastatur, wie viele Treffer es gibt; mit ✓ auf der Tastatur gehst du zu den Ergebnissen.
-  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install -r CINX-0.7.0.apk`, wenn das Entwickler-Debugging aktiv ist.
+  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install -r CINX-0.8.0.apk`, wenn das Entwickler-Debugging aktiv ist.
   Updates: Die neue APK einfach über die alte installieren, nicht vorher deinstallieren. Profil, Server und Einstellungen bleiben. (Ab 0.4.0 tragen alle APKs dieselbe Signatur. Wer noch 0.3.x hat, muss einmal deinstallieren.)
 
 ## Von unterwegs
@@ -80,6 +83,8 @@ Am besten nutzt du **Tailscale** auf dem Server und auf dem Handy. Port 8787 **n
 
 - **Unraid 7:** Im Container unter *Bearbeiten* den Schalter **Use Tailscale** aktivieren und einen Namen vergeben, z.B. `cinx`. Beim ersten Start steht im Container-Log ein Anmeldelink. Danach ist CINX unter `http://cinx:8787` erreichbar, bzw. über die Tailscale-IP des Containers.
 - **Ältere Unraid-Versionen:** Plugin *Tailscale* installieren. Dann trägst du in der App die Tailscale-IP des Servers ein.
+- **Zwei Adressen pro Server:** In der App unter *Server bearbeiten* stehen *Adresse zuhause* (z.B. `http://192.168.1.10:8787`) und *Adresse unterwegs* (z.B. `http://100.101.102.103:8787` oder `http://cinx:8787`). Die App nimmt zuhause die lokale Adresse und wechselt selbst auf Tailscale, sobald die lokale nicht antwortet, auch mitten im Film. Dafür ist kein neuer Kopplungscode nötig. In der Serverliste steht, welche Adresse gerade läuft.
+- **Klappt die Tailscale-Adresse nicht?** Öffne sie zuerst im Browser des Handys (Tailscale-App eingeschaltet). Lädt sie dort nicht, liegt es an Tailscale und nicht an CINX. Häufige Gründe: Die Tailscale-App ist aus, das Handy ist in einem anderen Tailnet, oder du nimmst die IP des Unraid-Servers, obwohl der Container mit *Use Tailscale* eine eigene IP hat (oder umgekehrt). Der Port bleibt `:8787`.
 
 ## Passwort vergessen
 

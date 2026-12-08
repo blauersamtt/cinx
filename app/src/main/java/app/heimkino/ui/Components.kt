@@ -1,5 +1,9 @@
 package app.heimkino.ui
 
+import app.heimkino.data.Cast
+import app.heimkino.data.CastTarget
+import app.heimkino.rememberConfig
+import app.heimkino.LocalApp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -25,6 +29,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Tv
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -521,4 +529,120 @@ fun rememberIsTv(): Boolean {
 fun rememberWide(): Boolean {
     val screen = rememberScreenDp()
     return screen.width > screen.height && screen.width >= 600.dp
+}
+
+/**
+ * "Auf TV abspielen": lists the CINX TVs that are open right now and hands the title to the chosen one.
+ * [send] posts the hand-over (it returns the TV's name); afterwards [onSent] lets the caller stop its own
+ * playback, so this device is free again and the TV plays on its own.
+ */
+@Composable
+fun CastButton(
+    tint: Color = Color.White,
+    send: suspend (CastTarget) -> String,
+    onSent: (String) -> Unit,
+) {
+    val cfg = rememberConfig()
+    val app = LocalApp.current
+    if (app.isTv || !cfg.hasServer) return
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var targets by remember { mutableStateOf<List<CastTarget>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun load() {
+        loading = true; error = null
+        scope.launch {
+            runCatching { Cast(cfg).targets() }
+                .onSuccess { targets = it }
+                .onFailure { error = it.message ?: "Fernseher konnten nicht geladen werden" }
+            loading = false
+        }
+    }
+    androidx.compose.material3.IconButton(onClick = { open = true; load() }) {
+        Icon(Icons.Rounded.Cast, "Auf TV abspielen", tint = tint)
+    }
+    if (!open) return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { if (!busy) open = false },
+        icon = { Icon(Icons.Rounded.Cast, null) },
+        title = { Text("Auf TV abspielen") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(12.dp)); Text("Suche Fernseher …")
+                    }
+                    targets.isEmpty() && error == null -> Text(
+                        "Kein CINX-Fernseher gefunden. Öffne CINX auf dem TV, dann erscheint er hier.",
+                        color = HK.Muted,
+                    )
+                    else -> targets.forEach { t ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(HK.Surface2)
+                                .clickable(enabled = !busy) {
+                                    busy = true; error = null
+                                    scope.launch {
+                                        runCatching { send(t) }
+                                            .onSuccess { name ->
+                                                open = false
+                                                android.widget.Toast.makeText(ctx, "Läuft jetzt auf ${name.ifBlank { t.name }}", android.widget.Toast.LENGTH_SHORT).show()
+                                                onSent(name.ifBlank { t.name })
+                                            }
+                                            .onFailure { error = it.message ?: "Senden hat nicht geklappt" }
+                                        busy = false
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Tv, null, tint = HK.Accent)
+                            Spacer(Modifier.width(12.dp))
+                            Text(t.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { load() }, enabled = !loading && !busy) { Text("Neu suchen") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { open = false }, enabled = !busy) { Text("Abbrechen") } },
+    )
+}
+
+/**
+ * Seen marker on a poster: a check for a watched movie or episode and for a series whose episodes were all
+ * watched; "3/10" for a series that is on its way. Nothing for titles not started.
+ */
+@Composable
+fun BoxScope.WatchedMark(m: app.heimkino.data.Media) {
+    val progress = app.heimkino.rememberProgress()
+    val done: Boolean
+    var label: String? = null
+    if (m.kind == app.heimkino.data.Kind.Series) {
+        val seen = remember(progress, m.id) { progress.values.count { it.watched && it.seriesId == m.id } }
+        val total = m.episodeFiles
+        done = total > 0 && seen >= total
+        if (!done && seen > 0) label = if (total > 0) "$seen/$total" else "$seen"
+    } else {
+        done = progress[m.key]?.watched == true
+    }
+    if (done) {
+        Box(
+            Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp).clip(CircleShape).background(HK.Accent),
+            contentAlignment = Alignment.Center,
+        ) { Icon(androidx.compose.material.icons.Icons.Rounded.Check, "Gesehen", tint = Color.White, modifier = Modifier.size(16.dp)) }
+    } else if (label != null) {
+        Text(
+            label,
+            color = Color.White,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.7f))
+                .padding(horizontal = 7.dp, vertical = 2.dp),
+        )
+    }
 }

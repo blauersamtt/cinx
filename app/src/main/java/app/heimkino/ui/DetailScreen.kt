@@ -243,7 +243,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpe
             if (similar.isNotEmpty()) item {
                 SectionTitle("Mehr wie dieses", hPad)
                 HkLazyRow(contentPadding = PaddingValues(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(similar, key = { s -> s.key }) { s -> PosterCard(s.poster, s.title, width = if (tv) 130.dp else 112.dp) { onOpen(s.key) } }
+                    items(similar, key = { s -> s.key }) { s -> PosterCard(s.poster, s.title, width = if (tv) 130.dp else 112.dp, badge = { WatchedMark(s) }) { onOpen(s.key) } }
                 }
             }
         }

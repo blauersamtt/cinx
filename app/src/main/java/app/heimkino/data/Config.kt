@@ -18,6 +18,8 @@ data class ServerConfig(
     val id: String = "",
     val name: String = "",
     val serverUrl: String = "",
+    /** Second address of the same server, e.g. its Tailscale name or IP for when the phone is not at home. */
+    val altUrl: String = "",
     val token: String = "",
     /** Signed profile key from POST /api/profile, sent as X-Profile on shared devices. */
     val profileKey: String = "",
@@ -42,7 +44,15 @@ data class ServerConfig(
     val hasSonarr get() = hasServer && sonarr
     val hasSab get() = hasServer && sab && canRequest
     val hasBooks get() = hasServer && audiobooks
-    val base get() = serverUrl.base()
+    /** The address that works right now: home network, or [altUrl] when the home one does not answer. */
+    val base: String
+        get() {
+            val p = serverUrl.base()
+            Reach.register(p, altUrl.base())
+            return Reach.active(p)
+        }
+    /** True for a URL on either address of this server. */
+    fun owns(url: String): Boolean = listOf(serverUrl.base(), altUrl.base()).any { it.isNotBlank() && url.startsWith(it) }
     val auth: Map<String, String>
         get() = buildMap {
             put("Authorization", "Bearer ${token.trim().headerSafe()}")

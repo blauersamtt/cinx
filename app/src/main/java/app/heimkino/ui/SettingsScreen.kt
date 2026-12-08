@@ -1,5 +1,7 @@
 package app.heimkino.ui
 
+import app.heimkino.data.Reach
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -185,8 +187,15 @@ private fun ServerRow(s: ServerConfig, active: Boolean, modifier: Modifier, onSe
             Icon(if (active) Icons.Rounded.CheckCircle else Icons.Rounded.Dns, null, tint = if (active) HK.Accent else HK.Muted)
             Column(Modifier.padding(start = 12.dp).weight(1f)) {
                 Text(s.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Which address is in use right now (home network or the second one, e.g. Tailscale).
+                val switches by Reach.changes.collectAsState()
+                val viaAlt = remember(switches, s.serverUrl, s.altUrl) { s.altUrl.isNotBlank() && Reach.usingAlt(normalizeServerUrl(s.serverUrl)) }
                 val sub = listOfNotNull(
-                    s.serverUrl.trim(),
+                    when {
+                        s.altUrl.isBlank() -> s.serverUrl.trim()
+                        viaAlt -> "Unterwegs: ${s.altUrl.trim()}"
+                        else -> "Zuhause: ${s.serverUrl.trim()} (+ unterwegs)"
+                    },
                     s.profileName.takeIf { it.isNotBlank() }?.let { "Profil: $it" + if (!s.shared) " (fest)" else "" },
                     if (active) "aktiv" else null,
                 ).joinToString(" · ")
@@ -207,6 +216,7 @@ private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (
     val isNew = initial.id.isBlank()
     var name by remember { mutableStateOf(initial.name) }
     var url by remember { mutableStateOf(initial.serverUrl) }
+    var alt by remember { mutableStateOf(initial.altUrl) }
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -217,6 +227,9 @@ private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (
             busy = true
             status = true to "Verbinde …"
             url = normalizeServerUrl(url)
+            alt = normalizeServerUrl(alt)
+            // Both addresses are known before the first request, so pairing works from home and from outside.
+            Reach.register(url, alt)
             runCatching {
                 var token = initial.token
                 val sameServer = url == normalizeServerUrl(initial.serverUrl)
@@ -230,6 +243,7 @@ private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (
                 val draft = initial.copy(
                     name = name.trim().ifBlank { hostOf(url) },
                     serverUrl = url,
+                    altUrl = alt,
                     token = token,
                     profileKey = if (keepProfile) initial.profileKey else "",
                     profileId = if (keepProfile) initial.profileId else "",
@@ -279,7 +293,12 @@ private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (
             "CINX-Server",
             "Läuft als Container auf deinem NAS. Den Kopplungscode erzeugst du im Browser unter http://SERVER-IP:8787/admin",
         ) {
-            Field("Server-Adresse", url, "http://192.168.1.10:8787", initialFocus = true) { url = it }
+            Field("Adresse zuhause (lokale IP)", url, "http://192.168.1.10:8787", initialFocus = true) { url = it }
+            Field("Adresse unterwegs (Tailscale, optional)", alt, "http://nas.dein-tailnet.ts.net:8787 oder 100.x.y.z:8787") { alt = it }
+            Text(
+                "Mit beiden Adressen wechselt CINX selbst: zuhause die lokale, sonst die Tailscale-Adresse. Auch mitten im Film.",
+                style = MaterialTheme.typography.bodySmall, color = HK.Muted,
+            )
             Field("Name (optional)", name, if (url.isNotBlank()) hostOf(url) else "z.B. Wohnzimmer-NAS", keyboard = KeyboardType.Text) { name = it }
             Field(
                 if (isNew) "Kopplungscode" else "Neuer Kopplungscode (optional)",
