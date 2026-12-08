@@ -987,6 +987,16 @@ function canPlayDirect(info) {
   return false;
 }
 
+// iPhone/iPad: Safari plays HLS itself (with real seeking and AirPlay), but not the piped MP4 stream.
+const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const hlsId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+
+function toggleFullscreen(root, video) {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  if (root.requestFullscreen) return root.requestFullscreen().catch(() => video.webkitEnterFullscreen?.());
+  video.webkitEnterFullscreen?.(); // iPhone: only the video itself can go full screen
+}
+
 async function play(item, opts = {}) {
   closeModal();
   stopTrailers();
@@ -995,7 +1005,7 @@ async function play(item, opts = {}) {
   const root = $('player');
   root.textContent = '';
   show('player');
-  const video = el('video', { autoplay: true, playsinline: true });
+  const video = el('video', { autoplay: true, playsinline: true, 'x-webkit-airplay': 'allow' });
   const spinner = el('div', { class: 'spinner' }, el('div', { class: 'spin' }));
   const title = el('div', { class: 'title' }, el('b', {}, item.kind === 'episode' ? item.seriesTitle : item.title),
     item.kind === 'episode' ? el('span', { class: 'muted' }, `  ${SxE(item)} · ${item.title}`) : null);
@@ -1024,12 +1034,13 @@ async function play(item, opts = {}) {
         el('button', { class: 'iconbtn', onclick: () => P.seekTo(P.pos() - 10), 'aria-label': '10 Sekunden zurück' }, icon('back15')),
         el('button', { class: 'iconbtn', onclick: () => P.seekTo(P.pos() + 10), 'aria-label': '10 Sekunden vor' }, icon('fwd15')),
         time, audioSel, subSel,
-        el('button', { class: 'iconbtn', onclick: () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen?.()), 'aria-label': 'Vollbild' }, icon('monitor')))));
+        el('button', { class: 'iconbtn', onclick: () => toggleFullscreen(root, video), 'aria-label': 'Vollbild' }, icon('monitor')))));
   root.append(video, spinner, ui);
 
-  const me = { item, video, base: 0, direct: false, duration: 0, audio: 0, sub: opts.sub || null, lastSave: 0, ended: false };
+  const me = { item, video, base: 0, direct: false, hls: null, duration: 0, audio: 0, sub: opts.sub || null, lastSave: 0, ended: false };
   P = me;
-  me.pos = () => (me.direct ? video.currentTime : me.base + video.currentTime);
+  me.pos = () => (me.direct || me.hls ? video.currentTime : me.base + video.currentTime);
+  me.dropHls = () => { if (me.hls) fetch(`/hls/${me.hls.id}`, { method: 'DELETE', headers: { 'X-Heimkino': '1' } }).catch(() => {}); me.hls = null; };
   me.setSubs = () => {
     video.querySelectorAll('track').forEach((t) => t.remove());
     if (!me.sub) return;
@@ -1040,6 +1051,17 @@ async function play(item, opts = {}) {
   me.load = (t) => {
     spinner.classList.remove('hidden');
     if (me.direct) { video.currentTime = t; return; }
+    if (IOS) {
+      // One HLS session per sound track; within it Safari seeks on its own.
+      if (me.hls && me.hls.audio === me.audio) { video.currentTime = t; return; }
+      me.dropHls();
+      me.hls = { id: hlsId(), audio: me.audio };
+      video.src = `/hls/${kindPath}/${item.id}/${me.hls.id}/main.m3u8?audio=${me.audio}`;
+      me.setSubs();
+      video.addEventListener('loadedmetadata', () => { if (t) video.currentTime = t; }, { once: true });
+      video.play().catch(() => {});
+      return;
+    }
     me.base = Math.max(0, Math.floor(t));
     video.src = `/webstream/${kindPath}/${item.id}?t=${me.base}&audio=${me.audio}`;
     me.setSubs();
@@ -1090,6 +1112,7 @@ async function play(item, opts = {}) {
   });
   video.addEventListener('waiting', () => spinner.classList.remove('hidden'));
   video.addEventListener('playing', () => { spinner.classList.add('hidden'); playBtn.replaceChildren(icon('pause')); });
+  video.addEventListener('seeked', () => { if (video.paused) spinner.classList.add('hidden'); });
   video.addEventListener('pause', () => { playBtn.replaceChildren(icon('play')); if (P === me) me.save(true); });
   video.addEventListener('timeupdate', () => {
     if (P !== me) return;
@@ -1097,7 +1120,7 @@ async function play(item, opts = {}) {
     if (!seek.dragging) seek.value = me.duration ? Math.round((pos / me.duration) * 1000) : 0;
     time.textContent = `${fmtTime(pos)} / ${fmtTime(me.duration)}`;
     me.save(false);
-    if (!me.direct && me.duration && pos >= me.duration - 0.5) video.dispatchEvent(new Event('ended'));
+    if (!me.direct && !me.hls && me.duration && pos >= me.duration - 0.5) video.dispatchEvent(new Event('ended'));
   });
   video.addEventListener('ended', () => { if (P === me && !me.ended) { me.ended = true; finished(); } });
 
@@ -1167,6 +1190,7 @@ async function castMenu(anchor, payload, onSent) {
 function closePlayer(reroute = true) {
   if (!P) return;
   P.save(true);
+  P.dropHls?.();
   P.video.removeAttribute('src');
   P.video.load();
   P = null;
