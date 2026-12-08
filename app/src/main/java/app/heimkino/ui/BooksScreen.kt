@@ -288,7 +288,7 @@ fun BooksScreen(
                 if (series.isNotEmpty()) full {
                     Column {
                         RowTitle("Serien")
-                        LazyRow(
+                        HkLazyRow(
                             Modifier.bleed(hPad),
                             contentPadding = PaddingValues(horizontal = hPad),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -336,7 +336,7 @@ private fun RowTitle(text: String) {
 private fun BookRow(title: String, list: List<Book>, api: BooksApi, progress: Map<String, Progress>, hPad: Dp, big: Boolean = false, onClick: (Book) -> Unit) {
     Column {
         RowTitle(title)
-        LazyRow(
+        HkLazyRow(
             Modifier.bleed(hPad),
             contentPadding = PaddingValues(horizontal = hPad),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -16,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import app.heimkino.ui.HeimkinoNav
 import app.heimkino.ui.HeimkinoTheme
+import app.heimkino.ui.TvScaled
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,7 +35,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(light) { applyBars(light) }
             HeimkinoTheme(light) {
                 CompositionLocalProvider(LocalApp provides container) {
-                    HeimkinoNav()
+                    TvScaled(container.isTv, state?.tvScale ?: 0f) { HeimkinoNav() }
                 }
             }
         }

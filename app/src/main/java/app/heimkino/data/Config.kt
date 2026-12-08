@@ -62,6 +62,8 @@ data class AppState(
     val theme: String = "system",
     /** Playback speed for audiobooks. */
     val bookSpeed: Float = 1f,
+    /** TV only: size of the UI, 0 = automatic (scaled from the resolution), else a factor like 1.15. */
+    val tvScale: Float = 0f,
 ) {
     val active: ServerConfig? get() = servers.firstOrNull { it.id == activeId } ?: servers.firstOrNull()
 }

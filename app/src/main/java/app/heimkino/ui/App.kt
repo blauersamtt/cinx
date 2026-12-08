@@ -1,6 +1,31 @@
 package app.heimkino.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -84,7 +109,20 @@ fun HeimkinoNav() {
         }
     }
     val bookState by app.books.state.collectAsState()
-    val showBar = visibleTabs.size > 1 && visibleTabs.any { it.route == route }
+    // TV: a side menu on the left instead of the bottom bar (the remote cannot reach the bottom well).
+    val tv = app.isTv
+    val showRail = tv && (visibleTabs.any { it.route == route } || route == Routes.SEARCH)
+    val showBar = !tv && visibleTabs.size > 1 && visibleTabs.any { it.route == route }
+    val railFocus = remember { FocusRequester() }
+    var railFocused by remember { mutableStateOf(false) }
+    fun go(target: String) {
+        if (target == route) return
+        nav.navigate(target) {
+            popUpTo(Routes.HOME) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     // "Wer schaut?" whenever the server wants a profile (start, 428, switching servers).
     val needProfile by app.needProfile.collectAsState()
@@ -102,8 +140,8 @@ fun HeimkinoNav() {
 
     // Small badge on the Downloads tab, refreshed every 10 s.
     var active by remember { mutableIntStateOf(0) }
-    LaunchedEffect(cfg.serverUrl, cfg.token, cfg.sab) {
-        if (!cfg.hasSab) { active = 0; return@LaunchedEffect }
+    LaunchedEffect(cfg.serverUrl, cfg.token, cfg.sab, cfg.profileKey, cfg.canRequest, needProfile) {
+        if (!cfg.hasSab || !cfg.canRequest || needProfile) { active = 0; return@LaunchedEffect }
         val sab = Sab(cfg)
         while (true) {
             active = runCatching { sab.queue().slots.size }.getOrDefault(0)
@@ -123,13 +161,7 @@ fun HeimkinoNav() {
                     visibleTabs.forEach { tab ->
                         NavigationBarItem(
                             selected = route == tab.route,
-                            onClick = {
-                                nav.navigate(tab.route) {
-                                    popUpTo(Routes.HOME) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { go(tab.route) },
                             icon = {
                                 if (tab.route == Routes.DOWNLOADS && active > 0) {
                                     BadgedBox(badge = { Badge(containerColor = HK.Accent, contentColor = HK.OnAccent) { Text("$active") } }) {
@@ -156,7 +188,10 @@ fun HeimkinoNav() {
     ) { padding ->
         // Full-screen players draw behind the navigation bar themselves.
         val fullScreen = route == Routes.NOW_PLAYING || route == Routes.PLAYER
+        // Back on the TV start page opens the side menu first, a second Back leaves the app.
+        BackHandler(enabled = showRail && route == Routes.HOME && !railFocused) { runCatching { railFocus.requestFocus() } }
         Box(Modifier.fillMaxSize().padding(bottom = if (fullScreen) 0.dp else padding.calculateBottomPadding())) {
+          Box(Modifier.fillMaxSize().padding(start = if (showRail) RAIL_WIDTH else 0.dp)) {
             NavHost(nav, startDestination = Routes.HOME) {
                 composable(Routes.HOME) {
                     HomeScreen(
@@ -231,6 +266,23 @@ fun HeimkinoNav() {
                 composable(Routes.DOWNLOADS) { DownloadsScreen(onSettings = { nav.navigate(Routes.SETTINGS) }) }
                 composable(Routes.SETTINGS) { SettingsScreen(onBack = { nav.popBackStack() }, onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } }) }
             }
+          }
+            if (showRail) {
+                TvRail(
+                    tabs = visibleTabs,
+                    route = route,
+                    downloads = active,
+                    profileName = cfg.profileName,
+                    profileColor = cfg.profileColor,
+                    showProfile = cfg.shared,
+                    entry = railFocus,
+                    onFocus = { railFocused = it },
+                    onTab = ::go,
+                    onSearch = { go(Routes.SEARCH) },
+                    onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } },
+                    onSettings = { nav.navigate(Routes.SETTINGS) },
+                )
+            }
             // Scrim behind the status bar so scrolled content never collides with the clock.
             if (route != Routes.PLAYER && route != Routes.NOW_PLAYING) {
                 Box(
@@ -240,6 +292,110 @@ fun HeimkinoNav() {
                         .background(HK.Bg.copy(alpha = 0.88f)),
                 )
             }
+        }
+    }
+}
+
+private val RAIL_WIDTH = 72.dp
+
+/**
+ * The TV side menu: icons on the left edge, it opens with labels as soon as the focus comes in (D-pad left)
+ * and lands on the current page. Right goes back into the page.
+ */
+@Composable
+private fun TvRail(
+    tabs: List<Tab>,
+    route: String?,
+    downloads: Int,
+    profileName: String,
+    profileColor: String?,
+    showProfile: Boolean,
+    entry: FocusRequester,
+    onFocus: (Boolean) -> Unit,
+    onTab: (String) -> Unit,
+    onSearch: () -> Unit,
+    onProfiles: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val width by animateDpAsState(if (open) 236.dp else RAIL_WIDTH, label = "rail")
+    val current = remember { FocusRequester() }
+    Column(
+        Modifier
+            .fillMaxHeight()
+            .width(width)
+            .background(
+                if (open) Brush.horizontalGradient(listOf(HK.Bg, HK.Bg, HK.Bg.copy(alpha = 0.92f)))
+                else Brush.horizontalGradient(listOf(HK.Bg, HK.Bg)),
+            )
+            .onFocusChanged { open = it.hasFocus; onFocus(it.hasFocus) }
+            .focusRequester(entry)
+            .focusProperties { onEnter = { runCatching { current.requestFocus() } } }
+            .focusGroup()
+            .padding(horizontal = 12.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        BrandMark(Modifier.padding(start = 8.dp, bottom = 12.dp).size(28.dp))
+        RailItem(Icons.Rounded.Search, "Suchen", route == Routes.SEARCH, open, if (route == Routes.SEARCH) current else null, onClick = onSearch)
+        tabs.forEach { t ->
+            RailItem(
+                t.icon, t.label, route == t.route, open, if (route == t.route) current else null,
+                badge = if (t.route == Routes.DOWNLOADS && downloads > 0) "$downloads" else null,
+            ) { onTab(t.route) }
+        }
+        Spacer(Modifier.weight(1f))
+        if (showProfile) {
+            RailItem(Icons.Rounded.Person, profileName.ifBlank { "Profil" }, false, open, null, avatar = profileName to profileColor, onClick = onProfiles)
+        }
+        RailItem(Icons.Rounded.Settings, "Einstellungen", false, open, null, onClick = onSettings)
+    }
+}
+
+@Composable
+private fun RailItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    open: Boolean,
+    requester: FocusRequester?,
+    badge: String? = null,
+    avatar: Pair<String, String?>? = null,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val fg = when {
+        focused -> HK.Bg
+        selected -> HK.Accent
+        else -> HK.Muted
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .then(if (requester != null) Modifier.focusRequester(requester) else Modifier)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (focused) HK.Text else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            if (avatar != null && avatar.first.isNotBlank()) Avatar(avatar.first, avatar.second, 24.dp)
+            else Icon(icon, label, tint = fg, modifier = Modifier.size(24.dp))
+            if (badge != null) {
+                Badge(Modifier.align(Alignment.TopEnd), containerColor = HK.Accent, contentColor = HK.OnAccent) { Text(badge) }
+            }
+        }
+        if (open) {
+            Spacer(Modifier.width(16.dp))
+            Text(
+                label,
+                color = if (focused) HK.Bg else if (selected) HK.Text else HK.Muted,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -107,9 +107,18 @@ class AppContainer(context: Context) {
     }
 
     private var checkJob: Job? = null
+    /** True while a chosen profile is being saved; late 428 answers are ignored meanwhile. */
+    @Volatile private var choosing = false
 
     init {
-        Net.profileRequired = { needProfile.value = true }
+        // A 428 only means "pick a profile" when it came for the profile this device uses now. Answers to
+        // requests sent before a profile was chosen (or with an older one) arrive late and must not bring
+        // "Wer schaut?" back.
+        Net.profileRequired = { sentKey ->
+            val cur = config.value
+            val fresh = cur != null && sentKey == cur.profileKey.trim()
+            if (fresh && !choosing) needProfile.value = true
+        }
         scope.launch {
             // Persist the migrated list (stable ids) and a device id.
             store.update { s -> if (s.deviceId.isBlank()) s.copy(deviceId = UUID.randomUUID().toString()) else s }
@@ -200,6 +209,10 @@ class AppContainer(context: Context) {
         store.update { it.copy(theme = theme) }
     }
 
+    suspend fun setTvScale(scale: Float) {
+        store.update { it.copy(tvScale = scale) }
+    }
+
     suspend fun setBookSpeed(speed: Float) {
         store.update { it.copy(bookSpeed = speed) }
     }
@@ -210,9 +223,14 @@ class AppContainer(context: Context) {
 
     /** Remembers the chosen profile for the active server. */
     suspend fun profileChosen(cfg: ServerConfig, key: String, user: ProfileInfo) {
-        needProfile.value = false
-        updateServer(cfg.id) {
-            it.copy(profileKey = key, profileId = user.id, profileName = user.name, profileColor = user.color, profilePin = user.pin, kids = user.kids, canRequest = user.canRequest, shared = true)
+        choosing = true
+        try {
+            needProfile.value = false
+            updateServer(cfg.id) {
+                it.copy(profileKey = key, profileId = user.id, profileName = user.name, profileColor = user.color, profilePin = user.pin, kids = user.kids, canRequest = user.canRequest, shared = true)
+            }
+        } finally {
+            choosing = false
         }
         // onActiveChanged runs because the profile key changed and calls afterProfile.
     }

@@ -233,8 +233,11 @@ private fun HomeContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Wordmark(Modifier.weight(1f), height = 22.dp)
-                    IconButton(onClick = onSearch, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.Rounded.Search, "Suchen") }
-                    ProfileMenuButton(onProfiles, onSettings)
+                    // On the TV, search, profile and settings sit in the side menu.
+                    if (!rememberIsTv()) {
+                        IconButton(onClick = onSearch, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.Rounded.Search, "Suchen") }
+                        ProfileMenuButton(onProfiles, onSettings)
+                    }
                 }
                 Row(
                     Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

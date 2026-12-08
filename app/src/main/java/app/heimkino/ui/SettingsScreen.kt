@@ -144,6 +144,16 @@ fun SettingsScreen(onBack: () -> Unit, onProfiles: () -> Unit = {}) {
             }
         }
 
+        if (app.isTv) {
+            SettingsCard("Grösse auf dem TV", "Automatisch passt die Oberfläche an die Auflösung an, auf jedem Bildschirm bis 120 Zoll gleich. Weiter weg sitzen: grösser; mehr auf einmal sehen: kleiner.") {
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TV_SIZES.forEach { (f, label) ->
+                        Pill(label, selected = (state?.tvScale ?: 0f) == f) { scope.launch { app.setTvScale(f) } }
+                    }
+                }
+            }
+        }
+
         Text(
             "Keine Konten, keine Cloud, kein Tracking. Die App spricht nur mit deinen eigenen Servern; was du schaust, " +
                 "speichert der Server pro Profil. Für unterwegs: Tailscale/WireGuard statt offener Ports.\n" +
