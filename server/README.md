@@ -63,7 +63,7 @@ Die Verwaltung hat links eine Leiste mit allen Bereichen:
 ## Apps verbinden
 
 - **Browser:** Öffne `http://SERVER-IP:8787`. Melde dich mit einem Kopplungscode an, oder mit dem Admin-Passwort. Auf grossen Bildschirmen steht das Menü als Liste links, auf dem Handy unten.
-- **Android / Android TV:** Installiere die APK (`CINX-x.y.z.apk`). Tippe auf *Server hinzufügen*, trage die Adresse `http://SERVER-IP:8787` und den 6-stelligen Code ein. Optional trägst du eine *Adresse unterwegs* ein (Tailscale, siehe unten): Dann wechselt die App selbst zwischen beiden. Du kannst mehrere Server hinzufügen und in den Einstellungen zwischen ihnen wechseln.
+- **Android / Android TV:** Installiere die APK (`CINX-x.y.z.apk`). Tippe auf *Server hinzufügen*. Die App sucht dann selbst im WLAN nach CINX-Servern: Tippe auf den gefundenen Server und gib den 6-stelligen Code ein. Findet sie keinen, trägst du die Adresse `http://SERVER-IP:8787` von Hand ein. Läuft im Container Tailscale (*Use Tailscale*), wird die Adresse für unterwegs gleich mit eingetragen. Optional trägst du eine *Adresse unterwegs* ein (Tailscale, siehe unten): Dann wechselt die App selbst zwischen beiden. Du kannst mehrere Server hinzufügen und in den Einstellungen zwischen ihnen wechseln.
   Ist Audiobookshelf eingerichtet, zeigt die App den Tab *Hörbücher*. Hörbücher laufen im Hintergrund weiter, mit Steuerung in der Benachrichtigung und auf dem Sperrbildschirm. Das Design (System, Dunkel, Hell) stellst du in den Einstellungen unter *Darstellung* ein.
   Auf dem Fernseher bedienst du alles mit der Fernbedienung:
   - Das Menü sitzt links. Mit links (oder Zurück auf der Startseite) klappt es auf, mit rechts geht es zurück in die Seite.
@@ -74,7 +74,7 @@ Die Verwaltung hat links eine Leiste mit allen Bereichen:
   - Gesehenes ist mit einem orangen Haken markiert; bei Serien steht „3/10“, solange noch Folgen fehlen.
   - *Auf TV abspielen:* Im Player (Handy und Browser) und bei Hörbüchern gibt es den TV-Knopf. Er zeigt jeden Fernseher, auf dem CINX gerade offen ist. Der Titel läuft dann auf dem TV an derselben Stelle weiter, mit derselben Tonspur und denselben Untertiteln, und das Handy ist sofort wieder frei. Der TV muss als eigenes Gerät gekoppelt sein.
   - *Anfragen* funktioniert wie Seerr: Trends, Beliebtes, „Weil du … geschaut hast“, Letzte Anfragen und eine Detailseite pro Titel (Handlung, Bewertung, Laufzeit, Trailer, „Mehr wie dieses“). Die Suche findet Filme, Serien und Hörbücher. Auf dem TV steht über der Tastatur, wie viele Treffer es gibt; mit ✓ auf der Tastatur gehst du zu den Ergebnissen.
-  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install -r CINX-0.8.0.apk`, wenn das Entwickler-Debugging aktiv ist.
+  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install -r CINX-0.8.1.apk`, wenn das Entwickler-Debugging aktiv ist.
   Updates: Die neue APK einfach über die alte installieren, nicht vorher deinstallieren. Profil, Server und Einstellungen bleiben. (Ab 0.4.0 tragen alle APKs dieselbe Signatur. Wer noch 0.3.x hat, muss einmal deinstallieren.)
 
 ## Von unterwegs

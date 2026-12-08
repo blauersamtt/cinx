@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
 
-const VERSION = '0.6.0';
+const VERSION = '0.6.1';
 const env = (k, d = '') => (process.env[k] ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
@@ -2087,7 +2087,13 @@ async function handle(req, res) {
   const p = url.pathname;
   let m;
 
-  if (p === '/health') return send(res, 200, { ok: true, version: VERSION });
+  // Also the answer the apps look for when they search the home network ("Server suchen"). Only callers from
+  // the home network learn the server's Tailscale address, so the app can fill in "Adresse unterwegs".
+  if (p === '/health') {
+    const body = { ok: true, app: 'cinx', version: VERSION };
+    if (isLocalIp(ipOf(req))) body.tailscale = tailscaleIps();
+    return send(res, 200, body);
+  }
   if (STATIC[p] && req.method === 'GET') return serveStatic(res, STATIC[p]);
 
   // ---- public: session state, first-run setup, login, pairing
@@ -2419,6 +2425,9 @@ server.requestTimeout = 0;
 // ---------------------------------------------------------------- dashboard stats
 // Every 10 s: CPU, RAM (system and CINX itself) and bytes sent, split into local network and outside.
 // Kept for one hour in memory; the dashboard draws its charts from this.
+/** This machine's Tailscale addresses (100.64.0.0/10), when Tailscale runs in the container (e.g. Unraid "Use Tailscale"). */
+const tailscaleIps = () => Object.values(os.networkInterfaces()).flat()
+  .filter((a) => a && a.family === 'IPv4' && /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address)).map((a) => a.address);
 const isLocalIp = (ip) => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|f[cd][0-9a-f]{2}:|fe80:)/i.test(ip);
 const liveSockets = new Map();
 const sentBytes = { local: 0, remote: 0 };
