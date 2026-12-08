@@ -873,7 +873,7 @@ function tvdbOf(tmdbId) {
 }
 
 // ---------------------------------------------------------------- trailers (YouTube)
-// Movies: Radarr's trailer id, otherwise TMDB. Series and single seasons: TMDB (needs the key).
+// Movies: TMDB, then Radarr's trailer id. Series and single seasons: TMDB. Without a key or a TMDB hit: YouTube search.
 // German first, then English; real trailers before teasers. Cached for a day.
 
 function pickTrailer(lists) {
@@ -891,6 +891,81 @@ async function tmdbVideos(apiPath) {
   return pickTrailer([de]) || pickTrailer([en]);
 }
 
+// Without a TMDB key (or when TMDB has nothing): search YouTube for "<Titel> <Jahr> Trailer" and pick the best hit.
+// No account and no key; YouTube's own result page first, a public Invidious instance as fallback.
+const YT_ID = /^[\w-]{11}$/;
+const YT_BAD = /reaction|react|review|kritik|fan.?made|concept|parod|breakdown|explained|erklärt|recap|zusammenfassung|ending|analyse|analysis|interview|behind the scenes|making of|but in |honest trailer|pitch meeting|everything wrong|soundtrack|\bost\b|\bclip\b|szene|scene|tv spot|\bai\b|\bki\b/i;
+const fold = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+async function ytResults(q) {
+  // YouTube now and then answers with a page without results: ask twice.
+  for (let attempt = 0; attempt < 2; attempt++) try {
+    const u = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=de&gl=CH`;
+    const r = await request(u, { timeout: 10000, headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36',
+      'Accept-Language': 'de-CH,de;q=0.9,en;q=0.6', Cookie: 'SOCS=CAI; CONSENT=YES+1' } });
+    // Read the video entries straight from the page text: sturdier than parsing all of ytInitialData.
+    const html = r.status === 200 ? r.body.toString('utf8') : '';
+    const list = [];
+    const mark = '"videoRenderer":{"videoId":"';
+    for (let i = html.indexOf(mark); i >= 0 && list.length < 25; i = html.indexOf(mark, i + mark.length)) {
+      const chunk = html.slice(i, i + 8000);
+      const id = chunk.slice(mark.length, mark.length + 11);
+      const title = /"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/.exec(chunk)?.[1];
+      const len = /"lengthText":\{[\s\S]{0,600}?"simpleText":"([\d:]+)"/.exec(chunk)?.[1] || '';
+      if (!title || list.some((v) => v.id === id)) continue;
+      let text = title;
+      try { text = JSON.parse('"' + title + '"'); } catch { /* keep raw */ }
+      list.push({ id, title: text, secs: len.split(':').reduce((x, y) => x * 60 + (Number(y) || 0), 0), channel: '' });
+    }
+    if (list.length) return list;
+  } catch { /* fall through */ }
+  for (const host of ['inv.nadeko.net', 'yewtu.be', 'invidious.nerdvpn.de']) {
+    try {
+      const r = await request(`https://${host}/api/v1/search?q=${encodeURIComponent(q)}&type=video&hl=de`, { timeout: 8000, headers: { Accept: 'application/json', 'User-Agent': `CINX/${VERSION}` } });
+      if (r.status !== 200) continue;
+      const j = JSON.parse(r.body.toString('utf8'));
+      if (Array.isArray(j) && j.length) return j.filter((x) => x.videoId).slice(0, 25).map((x) => ({ id: x.videoId, title: x.title || '', secs: x.lengthSeconds || 0, channel: x.author || '' }));
+    } catch { /* next */ }
+  }
+  return [];
+}
+
+function ytPick(list, title, year, season) {
+  const want = fold(title).split(' ').filter((w) => w.length > 1);
+  const score = (v) => {
+    const t = fold(v.title);
+    if (!YT_ID.test(v.id) || YT_BAD.test(v.title)) return -1;
+    if (v.secs && (v.secs < 30 || v.secs > 360)) return -1;
+    const words = new Set(t.split(' '));
+    const hit = want.filter((w) => words.has(w)).length;
+    if (!want.length || hit / want.length < 0.6) return -1;
+    if (!/trailer|teaser/.test(t)) return -1;
+    let n = 10 + (/trailer/.test(t) ? 4 : 0);
+    if (/deutsch|german|\bde\b|\bger\b/.test(t)) n += 6;
+    if (/offiziell|official/.test(t)) n += 3;
+    if (year && t.includes(String(year))) n += 2;
+    if (season && (t.includes(`staffel ${season}`) || t.includes(`season ${season}`))) n += 8;
+    else if (season && /staffel \d|season \d/.test(t)) n -= 6;
+    return n;
+  };
+  const best = list.map((v) => ({ v, n: score(v) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n)[0];
+  return best ? { key: best.v.id, name: best.v.title, lang: /deutsch|german/i.test(best.v.title) ? 'de' : '', source: 'YouTube-Suche' } : null;
+}
+
+function ytTrailer(kind, title, year, season) {
+  if (!title) return Promise.resolve(null);
+  return cached(`ytsearch:${kind}:${fold(title)}:${year || ''}:${season || ''}`, 7 * 86400_000, async () => {
+    const what = season ? `${title} Staffel ${season}` : `${title}${year ? ` ${year}` : ''}`;
+    const first = await ytResults(`${what} Trailer Deutsch`);
+    const de = ytPick(first, title, year, season);
+    if (de) return de;
+    const second = await ytResults(`${season ? `${title} Season ${season}` : what} official trailer`);
+    // No answer at all (YouTube busy): fail, so the cache tries again in a few minutes instead of a week.
+    if (!first.length && !second.length) throw new Error('YouTube-Suche ohne Antwort');
+    return ytPick(second, title, year, season);
+  });
+}
+
 function trailerFor(kind, id, season) {
   return cached(`trailer:${kind}:${id}:${season || ''}`, 86400_000, async () => {
     if (kind === 'movie') {
@@ -899,21 +974,21 @@ function trailerFor(kind, id, season) {
         const t = await tmdbVideos(`/movie/${mv.tmdbId}/videos`).catch(() => null);
         if (t) return t;
       }
-      return mv.youTubeTrailerId ? { key: mv.youTubeTrailerId, name: 'Trailer', lang: '' } : null;
+      return mv.youTubeTrailerId ? { key: mv.youTubeTrailerId, name: 'Trailer', lang: '' } : ytTrailer('movie', mv.title, mv.year);
     }
-    if (!S.tmdbKey) return null;
     const sr = await arrJson('sonarr', `/api/v3/series/${id}`);
+    if (!S.tmdbKey) return ytTrailer('series', sr.title, sr.year, season);
     let tmdbId = sr.tmdbId;
     if (!tmdbId && sr.tvdbId) {
       const f = await tmdbGet(`/find/${sr.tvdbId}`, { external_source: 'tvdb_id' }).catch(() => null);
       tmdbId = f?.tv_results?.[0]?.id;
     }
-    if (!tmdbId) return null;
-    if (season) {
+    if (tmdbId && season) {
       const t = await tmdbVideos(`/tv/${tmdbId}/season/${season}/videos`).catch(() => null);
       if (t) return { ...t, season: Number(season) };
     }
-    return tmdbVideos(`/tv/${tmdbId}/videos`);
+    const t = tmdbId ? await tmdbVideos(`/tv/${tmdbId}/videos`).catch(() => null) : null;
+    return t || ytTrailer('series', sr.title, sr.year, season);
   });
 }
 
@@ -2072,6 +2147,13 @@ async function handle(req, res) {
       if (!x || !allowedFor(who, x.certification)) return send(res, 200, { trailer: null });
     }
     return send(res, 200, { trailer: await trailerFor(m[1], m[2], season).catch(() => null) });
+  }
+  if (p === '/trailer/search') {
+    // Title page for something not in the library, when TMDB has no answer: search YouTube by title.
+    if (req.ctx?.user?.maxAge > 0) return send(res, 200, { trailer: null });
+    const q = String(url.searchParams.get('q') || '').slice(0, 120).trim();
+    const year = Number(url.searchParams.get('year')) || 0;
+    return send(res, 200, { trailer: await ytTrailer(url.searchParams.get('kind') === 'movie' ? 'movie' : 'series', q, year).catch(() => null) });
   }
   if ((m = /^\/trailer\/tmdb\/(movie|tv)\/(\d+)$/.exec(p))) {
     // Titles not in the library yet (Entdecken). Kids profiles get none: their age rating is not known here.

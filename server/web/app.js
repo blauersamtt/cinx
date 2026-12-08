@@ -1447,7 +1447,8 @@ async function renderTitle(kind, id) {
   const tKey = `tmdb-${tKind}/${tId}/0`;
   if (!trailerCache.has(tKey)) {
     trailerCache.set(tKey, (r.tmdbId ? api(`/trailer/tmdb/${tKind}/${r.tmdbId}`).then((x) => x.trailer).catch(() => null) : Promise.resolve(null))
-      .then((t) => t || (o.youTubeTrailerId ? { key: o.youTubeTrailerId, name: 'Trailer', lang: '' } : null)));
+      .then((t) => t || (o.youTubeTrailerId ? { key: o.youTubeTrailerId, name: 'Trailer', lang: '' } : null))
+      .then((t) => t || api(`/trailer/search?kind=${r.kind}&q=${encodeURIComponent(r.title || '')}&year=${r.year || ''}`).then((x) => x.trailer).catch(() => null)));
   }
   trailerHero(root, actions, `tmdb-${tKind}`, tId);
   if (state.info.tmdb && r.tmdbId) {
