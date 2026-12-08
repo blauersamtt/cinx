@@ -669,16 +669,6 @@ html[data-theme="light"] .score.rt b, html[data-theme="light"] .score.tvmaze b {
 .seencount { position: absolute; top: 8px; right: 8px; padding: 2px 8px; border-radius: 99px; background: rgba(0,0,0,.72); color: #fff;
   font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; backdrop-filter: blur(6px); }
 
-/* Library pages (Filme / Serien): sort bar, filters, grouped grid */
-.pill.big { padding: 9px 16px; font-weight: 700; }
-.pill.big .ico { width: 16px; height: 16px; }
-.libsort .pill.on, .libfilter .pill.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.libfilter { margin-bottom: 8px; }
-.pillsep { width: 1px; align-self: stretch; margin: 4px 6px; background: var(--line); }
-.libgroup .grid { padding: 4px 0 18px; }
-.grouphead { display: flex; align-items: baseline; gap: 10px; margin: 14px 0 8px; font-size: 18px; }
-.grouphead .muted { font-size: 13px; font-weight: 500; }
-
 /* Wide screens: the menu is a side list (like the TV app), search and profile included. */
 @media (min-width: 1000px) {
   :root { --side: 224px; }
@@ -702,8 +692,102 @@ html[data-theme="light"] .score.rt b, html[data-theme="light"] .score.tvmaze b {
 .me .mename { display: none; }
 @media (min-width: 1000px) { .me { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 600; } .me .mename { display: inline; } }
 @media (min-width: 1000px) { body .ab-mini { left: var(--side); } }
-@media (max-width: 760px) {
-  .libsort, .libfilter { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: -4%; padding-right: 4%; }
-  .libsort .pill, .libfilter .pill { flex: none; white-space: nowrap; }
-  .pill.big { padding: 7px 13px; }
+
+/* ================================================================================================
+   Quieter look (Dez. 2026): less orange, fewer boxes, more type. Orange is kept for the play button,
+   progress and focus; choices are white on dark like Netflix/TIDAL; filters live in menus.
+   ================================================================================================ */
+:root, html[data-theme="dark"] {
+  --bg: #0F0F11; --bg-rgb: 15 15 17; --surface: #18181B; --surface2: #222226; --surface3: #2E2E33;
+  --line: rgba(255,255,255,.07); --chip: rgba(255,255,255,.06); --text: #F2F2F3; --text-2: #C9C9CE; --muted: #8B8B94;
 }
+html, body { font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
+h1, h2, h3 { letter-spacing: -.015em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+
+/* Posters: flat, a hairline edge instead of a heavy shadow; hover lifts a little. */
+.tile .img { border-radius: 6px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); transition: transform .2s cubic-bezier(.2,.7,.2,1), filter .2s; }
+.tile:hover .img, .tile:focus-visible .img { transform: translateY(-3px); filter: brightness(1.08); }
+.tile:focus-visible .img { box-shadow: 0 0 0 2px var(--text); }
+.tile .t { font-size: 13px; font-weight: 500; margin-top: 8px; color: var(--text-2); }
+.tile:hover .t { color: var(--text); }
+.tile .s { font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* Row headings: plain, a bit tighter. */
+.rowsec h3, .dsec h3 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
+
+/* Pills (Entdecken etc.): smaller, white when chosen. */
+.pill { padding: 5px 12px; font-size: 13px; font-weight: 500; background: transparent; border-color: var(--line); color: var(--text-2); }
+.pill:hover { border-color: var(--muted); color: var(--text); }
+.pill.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+
+/* Library page */
+.libhead { display: flex; align-items: baseline; gap: 12px; margin: 0 0 18px; }
+.libhead h1 { font-size: clamp(30px, 3.2vw, 40px); font-weight: 700; letter-spacing: -.03em; }
+.libcount { color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+.libbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 16px; margin: 0 -4% 6px; padding: 0 4%;
+  background: rgb(var(--bg-rgb) / .86); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+.libbar-r { margin-left: auto; display: flex; gap: 6px; }
+.segtabs { display: flex; gap: 22px; }
+.segtab { position: relative; padding: 13px 0 12px; border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 14px; font-weight: 500; }
+.segtab:hover { color: var(--text); }
+.segtab.on { color: var(--text); }
+.segtab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--text); }
+.libbar .fsel-btn { min-width: 0; width: auto; gap: 8px; padding: 7px 10px; border: 0; border-radius: 6px; background: none; color: var(--text-2);
+  font-size: 13px; font-weight: 500; }
+.libbar .fsel-btn:hover, .libbar .fsel.open .fsel-btn { background: var(--chip); color: var(--text); }
+.libbar .fsel-btn .ico:not(.lead) { width: 14px; height: 14px; }
+.libbar .fsel-btn .ico.lead { width: 16px; height: 16px; color: var(--muted); }
+.libbar .fsel-menu { left: auto; right: 0; }
+.libgroup .grid { padding: 0 0 26px; }
+.grouphead { display: flex; align-items: center; gap: 10px; margin: 22px 0 14px; font-size: 12px; font-weight: 600; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--text-2); }
+.grouphead .n { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.grouphead::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+
+/* Menus: tighter, hairline, check in the text colour. */
+.fsel-menu, .menu { border-radius: 10px; padding: 4px; background: var(--surface); box-shadow: 0 16px 40px rgba(0,0,0,.5); }
+.fsel-opt, .menu button, .menu a { padding: 8px 10px; border-radius: 6px; font-size: 14px; }
+.fsel-opt .ico { color: var(--text); }
+.fsel-opt.on { font-weight: 600; }
+
+/* Side list (wide screens): same colour as the page, no boxes, no orange bar. */
+@media (min-width: 1000px) {
+  :root { --side: 232px; }
+  .topbar, .topbar.solid { background: var(--bg); box-shadow: 1px 0 0 var(--line); padding: 22px 12px 16px; gap: 18px; }
+  .topbar .brand { padding: 2px 10px 6px; }
+  .topbar .wordmark { height: 22px; }
+  .topbar .searchbox input { padding: 7px 10px 7px 32px; font-size: 13px; border-radius: 7px; background: var(--chip); border: 1px solid transparent; }
+  .topbar .searchbox input:focus { background: var(--bg); border-color: var(--line); box-shadow: 0 0 0 1px var(--muted); }
+  .topbar .searchbox .ico { left: 10px; width: 15px; height: 15px; }
+  .topbar nav { gap: 1px; }
+  .topbar nav a { padding: 7px 10px; font-size: 14px; font-weight: 500; border-radius: 7px; color: var(--muted); gap: 11px; }
+  .topbar nav a .ico { width: 17px; height: 17px; opacity: 1; }
+  .topbar nav a:hover { background: var(--chip); color: var(--text); }
+  .topbar nav a.active { background: var(--chip); color: var(--text); box-shadow: none !important; }
+  .topbar nav a.active .ico { color: var(--text); }
+  .topbar .badge { background: var(--surface3); color: var(--text); font-weight: 600; }
+  .topbar .me { width: 100%; padding: 8px 10px; border-radius: 7px; font-size: 14px; font-weight: 500; }
+  .topbar .me:hover { background: var(--chip); }
+  .libbar { margin: 0 -40px 6px; padding: 0 40px; }
+  .page.lib { padding-top: 34px; }
+}
+@media (max-width: 999px) { .libbar { position: static; background: none; backdrop-filter: none; } }
+@media (min-width: 1000px) { .page, .grid { padding-left: 40px; padding-right: 40px; } .page .grid { padding-left: 0; padding-right: 0; } }
+
+@media (max-width: 760px) {
+  .libhead { margin-bottom: 10px; }
+  .libbar { flex-wrap: wrap; gap: 0; }
+  .segtabs { order: 2; width: 100%; overflow-x: auto; scrollbar-width: none; gap: 18px; }
+  .libbar-r { order: 1; margin: 8px 0 0 -10px; }
+  .libbar .fsel-menu { left: 0; right: auto; }
+  .grouphead { margin-top: 16px; }
+}
+
+/* Buttons and bars: solid instead of gradients. The main button is white like on a cinema poster, orange marks progress. */
+.btn { border-radius: 7px; font-weight: 600; }
+.btn.primary { background: var(--text); color: var(--bg); }
+.btn.primary:hover, .btn.primary:focus-visible { filter: none; background: color-mix(in srgb, var(--text) 86%, transparent); }
+.bar > i, .dl .prog i, .dlprog .prog i { background: var(--accent); }
+.dposter .bigplay:hover, .ep .thumb:hover .playico { background: var(--text); color: var(--bg); }
