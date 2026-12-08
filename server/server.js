@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
 
-const VERSION = '0.6.3';
+const VERSION = '0.6.4';
 const env = (k, d = '') => (process.env[k] ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
@@ -60,7 +60,8 @@ function loadSettings() {
   try { s = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { /* first start */ }
   const defaults = { token: '', radarrUrl: '', radarrKey: '', sonarrUrl: '', sonarrKey: '', sabUrl: '', sabKey: '', tmdbKey: '',
     absUrl: '', absKey: '', rmabUrl: '', rmabKey: '', prowlarrUrl: '', prowlarrKey: '',
-    pathMap: [], autoMap: [], hwaccel: 'auto', maxHeight: 1080, adminHash: '', secret: '', users: [], devices: [] };
+    pathMap: [], autoMap: [], hwaccel: 'auto', maxHeight: 1080, adminHash: '', secret: '', users: [], devices: [],
+    speakers: [], speakerBase: '' };
   s = { ...defaults, ...s };
   for (const [k, name] of Object.entries(ENV_KEYS)) {
     const v = env(name);
@@ -1947,6 +1948,7 @@ function settingsView() {
     absUrl: S.absUrl, absKey: !!S.absKey, rmabUrl: S.rmabUrl, rmabKey: !!S.rmabKey, prowlarrUrl: S.prowlarrUrl, prowlarrKey: !!S.prowlarrKey,
     pathMap: S.pathMap, autoMap: S.autoMap, mediaDirs: BOOT.mediaDirs,
     hwaccel: S.hwaccel, maxHeight: S.maxHeight, hw: HW, locked: [...LOCKED],
+    speakers: S.speakers || [], speakerBase: S.speakerBase || '', speakerLan: SPK.lanHost ? `http://${SPK.lanHost}` : '',
   };
 }
 
@@ -1968,6 +1970,11 @@ async function admin(req, res, p) {
     if (['auto', 'vaapi', 'qsv', 'none'].includes(b.hwaccel)) set('hwaccel', b.hwaccel);
     if ([720, 1080, 1440, 2160].includes(Number(b.maxHeight))) set('maxHeight', Number(b.maxHeight));
     if (b.resetAutoMap) S.autoMap = [];
+    if (b.speakers !== undefined) {
+      S.speakers = (Array.isArray(b.speakers) ? b.speakers : String(b.speakers).split(/[\s,;]+/)).map((x) => String(x).trim()).filter((x) => /^[\w.:/-]{3,200}$/.test(x)).slice(0, 50);
+      SPK.scannedAt = 0;
+    }
+    if (b.speakerBase !== undefined) S.speakerBase = /^https?:\/\/[\w.:-]+$/.test(String(b.speakerBase).trim()) ? trimSlash(String(b.speakerBase).trim()) : '';
     absCache.clear();
     saveSettings();
     fileCache.clear();
@@ -2095,6 +2102,8 @@ async function handle(req, res) {
     return send(res, 200, body);
   }
   if (STATIC[p] && req.method === 'GET') return serveStatic(res, STATIC[p]);
+  // Speakers fetch the audiobook by signed link (they cannot log in).
+  if ((m = /^\/spk\/([A-Za-z0-9_-]+)\/(\d+)\/(\d+)\.([0-9a-f]{32})\/audio\.[a-z0-9]+$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) return speakerAudio(req, res, m, url);
 
   // ---- public: session state, first-run setup, login, pairing
   if (p === '/api/session') {
@@ -2179,6 +2188,7 @@ async function handle(req, res) {
       req.on('close', () => { if (!res.writableEnded) { clearTimeout(timer); r.waiting = r.waiting.filter((w) => w !== done); resolve(); } });
     });
   }
+  if (p === '/api/speakers' || p.startsWith('/api/speakers/')) return speakerRoute(req, res, p, url, user);
   if (p === '/api/cast/targets' && req.method === 'GET') {
     return send(res, 200, [...CAST.values()].filter((r) => r.device.id !== device.id && castOnline(r))
       .map((r) => ({ id: r.device.id, name: r.device.name })));
@@ -2401,6 +2411,351 @@ async function handle(req, res) {
   if ((m = /^\/hls\/([a-zA-Z0-9-]+)$/.exec(p)) && req.method === 'DELETE') {
     await stopSession(m[1]);
     return send(res, 200, { ok: true });
+  }
+  return send(res, 404, { error: 'Unbekannter Pfad' });
+}
+
+// ---------------------------------------------------------------- speakers: Sonos and DLNA/UPnP network speakers
+// The server tells the speaker which file to fetch (a signed link, no login needed), then follows along: it reads the
+// position every few seconds, saves the progress for the profile and moves on to the next file of the book.
+// Found by SSDP (multicast and, for Docker bridge networks, unicast to every address of the home network), by asking
+// every address on Sonos port 1400, and by addresses entered under Verwaltung → Lautsprecher.
+
+const dgram = require('dgram');
+const SPK = { devices: new Map(), speakers: new Map(), scanning: null, scannedAt: 0, lanHost: '', sessions: new Map() };
+const SPK_SCAN_TTL = 5 * 60_000;
+const xmlEsc = (s) => String(s ?? '').replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
+const xmlUnesc = (s) => String(s ?? '').replace(/&(lt|gt|quot|apos|amp);/g, (_, e) => ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }[e]));
+const xmlTag = (xml, tag) => { const r = new RegExp(`<(?:[A-Za-z0-9]+:)?${tag}[^>]*>([\\s\\S]*?)</(?:[A-Za-z0-9]+:)?${tag}>`).exec(xml); return r ? xmlUnesc(r[1].trim()) : ''; };
+const hms = (s) => { s = Math.max(0, Math.floor(s)); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+const unhms = (t) => { const p = String(t || '').split(':').map(Number); return p.length === 3 && p.every((x) => !isNaN(x)) ? p[0] * 3600 + p[1] * 60 + p[2] : 0; };
+
+function rawHttp(u, { method = 'GET', headers = {}, body = null, timeout = 4000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const t = new URL(u);
+    const req = (t.protocol === 'https:' ? https : http).request(t, { method, headers: { ...headers, ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}) }, timeout }, (r) => {
+      const chunks = []; let n = 0;
+      r.on('data', (c) => { n += c.length; if (n < 2_000_000) chunks.push(c); });
+      r.on('end', () => resolve({ status: r.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('timeout', () => req.destroy(new Error('Zeitüberschreitung')));
+    req.on('error', reject);
+    req.end(body || undefined);
+  });
+}
+
+async function soap(dev, svc, action, args = {}) {
+  const s = dev[svc];
+  if (!s) throw new HttpError(501, `${dev.name} kann das nicht`);
+  const body = `<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:${action} xmlns:u="${s.type}">${
+    Object.entries({ InstanceID: 0, ...args }).map(([k, v]) => `<${k}>${xmlEsc(v)}</${k}>`).join('')}</u:${action}></s:Body></s:Envelope>`;
+  let r;
+  try { r = await rawHttp(s.url, { method: 'POST', body, timeout: 6000, headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPAction: `"${s.type}#${action}"` } }); } catch (e) { throw new HttpError(502, `${dev.name} antwortet nicht (${e.message})`); }
+  if (r.status >= 400) throw new HttpError(502, `${dev.name}: ${action} abgelehnt${xmlTag(r.text, 'errorCode') ? ` (Fehler ${xmlTag(r.text, 'errorCode')})` : ''}`);
+  return r.text;
+}
+
+/** Reads a UPnP device description; returns null for anything that cannot play (no AVTransport). */
+async function describeSpeaker(location) {
+  const r = await rawHttp(location, { timeout: 3000 });
+  if (r.status !== 200) return null;
+  const x = r.text;
+  const services = {};
+  for (const blk of x.match(/<service>[\s\S]*?<\/service>/g) || []) {
+    const type = xmlTag(blk, 'serviceType'); const ctl = xmlTag(blk, 'controlURL');
+    const key = /:AVTransport:/.test(type) ? 'avt' : /:RenderingControl:/.test(type) && !/GroupRenderingControl/.test(type) ? 'rc'
+      : /:GroupRenderingControl:/.test(type) ? 'grc' : /:ZoneGroupTopology:/.test(type) ? 'zgt' : null;
+    if (key && ctl && !services[key]) services[key] = { type, url: new URL(ctl, location).href };
+  }
+  if (!services.avt) return null;
+  const udn = xmlTag(x, 'UDN').replace(/^uuid:/, '');
+  const sonos = /sonos/i.test(xmlTag(x, 'manufacturer'));
+  return {
+    id: crypto.createHash('sha1').update(udn || location).digest('hex').slice(0, 12), udn, location, sonos,
+    host: new URL(location).hostname,
+    name: xmlTag(x, 'roomName') || xmlTag(x, 'friendlyName').replace(/^[\d.]+ - /, '') || new URL(location).hostname,
+    model: [xmlTag(x, 'manufacturer'), xmlTag(x, 'modelName')].filter(Boolean).join(' '),
+    ...services,
+  };
+}
+
+/** SSDP search: multicast, plus unicast to the given addresses (that also gets out of a Docker bridge network). */
+function ssdpSearch(hosts, wait = 2500) {
+  return new Promise((resolve) => {
+    const found = new Set();
+    let sock;
+    try { sock = dgram.createSocket({ type: 'udp4', reuseAddr: true }); } catch { resolve(found); return; }
+    const msg = (st) => Buffer.from(`M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 2\r\nST: ${st}\r\n\r\n`);
+    sock.on('message', (b) => { const loc = /^location:\s*(\S+)/im.exec(String(b))?.[1]; if (loc && /^https?:\/\//.test(loc)) found.add(loc); });
+    sock.on('error', () => {});
+    sock.bind(() => {
+      const send = (host) => { for (const st of ['urn:schemas-upnp-org:device:MediaRenderer:1', 'urn:schemas-upnp-org:service:AVTransport:1']) sock.send(msg(st), 1900, host, () => {}); };
+      try { send('239.255.255.250'); } catch { /* no multicast */ }
+      hosts.forEach((h, i) => setTimeout(() => { try { send(h); } catch { /* ignore */ } }, Math.floor(i / 40) * 20));
+    });
+    setTimeout(() => { try { sock.close(); } catch { /* closed */ } resolve(found); }, wait);
+  });
+}
+
+/** Addresses of the home network: the /24 of the address the apps use for this server, and of the machine itself. */
+function lanHosts() {
+  const nets = new Set();
+  const add = (ip) => { if (/^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(ip) && !/^172\.17\./.test(ip)) nets.add(ip.split('.').slice(0, 3).join('.')); };
+  if (SPK.lanHost) add(SPK.lanHost.split(':')[0]);
+  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) add(a.address);
+  const out = [];
+  for (const n of [...nets].slice(0, 4)) for (let i = 1; i < 255; i++) out.push(`${n}.${i}`);
+  return out;
+}
+
+async function scanSpeakers(force = false) {
+  if (SPK.scanning) return SPK.scanning;
+  if (!force && Date.now() - SPK.scannedAt < SPK_SCAN_TTL && SPK.speakers.size) return;
+  SPK.scanning = (async () => {
+    const manual = (S.speakers || []).map((s) => String(s).trim()).filter(Boolean);
+    const hosts = [...new Set([...lanHosts(), ...manual.filter((m) => !/^https?:/.test(m))])];
+    const locations = new Set(manual.filter((m) => /^https?:/.test(m)));
+    // Sonos answers on port 1400 even where SSDP gets lost.
+    const sonosProbe = (async () => {
+      const queue = [...hosts];
+      await Promise.all(Array.from({ length: 48 }, async () => {
+        for (let h; (h = queue.shift());) {
+          const loc = `http://${h}:1400/xml/device_description.xml`;
+          try { const r = await rawHttp(loc, { timeout: 700 }); if (r.status === 200 && /sonos/i.test(r.text)) locations.add(loc); } catch { /* nothing there */ }
+        }
+      }));
+    })();
+    for (const l of await ssdpSearch(hosts)) locations.add(l);
+    await sonosProbe;
+    const devices = new Map();
+    await Promise.all([...locations].map(async (l) => { try { const d = await describeSpeaker(l); if (d) devices.set(d.id, d); } catch { /* gone */ } }));
+    SPK.devices = devices;
+    SPK.speakers = await sonosGroups(devices);
+    SPK.scannedAt = Date.now();
+    log(`Lautsprecher gesucht: ${SPK.speakers.size} gefunden${SPK.speakers.size ? ` (${[...SPK.speakers.values()].map((s) => s.name).join(', ')})` : ''}`);
+  })().finally(() => { SPK.scanning = null; });
+  return SPK.scanning;
+}
+
+/** One entry per Sonos group (played on its coordinator), hidden satellites (Sub, surrounds) left out. Others as they are. */
+async function sonosGroups(devices) {
+  const out = new Map();
+  const sonos = [...devices.values()].filter((d) => d.sonos);
+  for (const d of devices.values()) if (!d.sonos) out.set(d.id, { ...d, members: 1 });
+  if (!sonos.length) return out;
+  const byUdn = new Map(sonos.map((d) => [d.udn, d]));
+  let state = '';
+  for (const d of sonos) { try { state = xmlTag(await soap(d, 'zgt', 'GetZoneGroupState'), 'ZoneGroupState'); if (state) break; } catch { /* next */ } }
+  const groups = state.match(/<ZoneGroup [\s\S]*?<\/ZoneGroup>/g) || [];
+  if (!groups.length) { for (const d of sonos) out.set(d.id, { ...d, members: 1 }); return out; }
+  for (const g of groups) {
+    const coord = /Coordinator="([^"]+)"/.exec(g)?.[1];
+    const members = [...g.matchAll(/<ZoneGroupMember ([^>]*?)\/?>/g)].map((m) => m[1])
+      .filter((a) => !/Invisible="1"/.test(a)).map((a) => ({ udn: /UUID="([^"]+)"/.exec(a)?.[1], name: xmlUnesc(/ZoneName="([^"]*)"/.exec(a)?.[1] || '') }));
+    const c = byUdn.get(coord);
+    if (!c || !members.length) continue;
+    const names = [...new Set(members.map((m) => m.name).filter(Boolean))];
+    out.set(c.id, { ...c, name: names.length > 1 ? `${names[0]} + ${names.length - 1}` : names[0] || c.name, members: names.length });
+  }
+  return out;
+}
+
+function speakerById(id) {
+  const s = SPK.speakers.get(String(id || ''));
+  if (!s) throw new HttpError(404, 'Lautsprecher nicht gefunden. Bitte nochmal suchen.');
+  return s;
+}
+
+/** The address speakers use to fetch audio from this server. */
+function speakerBase(req) {
+  if (S.speakerBase) return trimSlash(S.speakerBase);
+  const host = String(req.headers.host || '');
+  if (/^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\.[\d.]+(:\d+)?$/.test(host) && !/^172\.17\./.test(host)) SPK.lanHost = host;
+  if (SPK.lanHost) return `http://${SPK.lanHost}`;
+  throw new HttpError(409, 'Die Lautsprecher kennen die Adresse des Servers nicht. Öffne CINX einmal über die Heimnetz-Adresse (z.B. http://192.168.1.10:8787) oder trag sie unter Verwaltung → Lautsprecher ein.');
+}
+
+const SPK_EXT = { 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/x-m4b': 'm4a', 'audio/aac': 'aac', 'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav' };
+function speakerTrackUrl(base, book, ti) {
+  const t = book.tracks[ti];
+  const exp = Date.now() + 48 * 3600_000;
+  const v = `spk:${book.id}:${t.ino}:${exp}`;
+  const ext = SPK_EXT[String(t.mime).toLowerCase()];
+  // Formats a speaker might not know are converted to MP3 on the fly.
+  return { url: `${base}/spk/${book.id}/${t.ino}/${exp}.${sign(v).slice(0, 32)}/${ext ? `audio.${ext}` : 'audio.mp3?mp3=1'}`, mime: ext ? t.mime : 'audio/mpeg' };
+}
+
+/** Public: the audio file for a speaker, by signed link. */
+async function speakerAudio(req, res, m, url) {
+  const [, id, ino, exp, sig] = m;
+  if (Number(exp) < Date.now() || !crypto.timingSafeEqual(Buffer.from(sign(`spk:${id}:${ino}:${exp}`).slice(0, 32)), Buffer.from(sig.padEnd(32).slice(0, 32)))) throw new HttpError(403, 'Link abgelaufen');
+  const b = await absItem(id);
+  if (!b.tracks.some((t) => t.ino === ino)) throw new HttpError(404, 'Audiodatei nicht gefunden');
+  if (!url.searchParams.has('mp3')) return absPipe(req, res, `/api/items/${id}/file/${ino}`, { cache: 'private, max-age=3600' });
+  res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
+  if (req.method === 'HEAD') return res.end();
+  const proc = spawn(BOOT.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-headers', `Authorization: Bearer ${S.absKey}\r\n`,
+    '-i', `${trimSlash(S.absUrl)}/api/items/${id}/file/${ino}`, '-vn', '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  proc.stdout.pipe(res);
+  res.on('close', () => proc.kill('SIGKILL'));
+}
+
+function didl(book, track, base) {
+  const art = book.cover ? `${base}${book.cover}` : '';
+  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">`
+    + `<item id="cinx-${xmlEsc(book.id)}" parentID="0" restricted="1"><dc:title>${xmlEsc(book.title)}</dc:title><dc:creator>${xmlEsc(book.author)}</dc:creator>`
+    + `<upnp:artist>${xmlEsc(book.author)}</upnp:artist><upnp:album>${xmlEsc(book.title)}</upnp:album>${art ? `<upnp:albumArtURI>${xmlEsc(art)}</upnp:albumArtURI>` : ''}`
+    + `<upnp:class>object.item.audioItem.audioBook</upnp:class><res protocolInfo="http-get:*:${xmlEsc(track.mime)}:*" duration="${hms(book.tracks[track.ti].duration)}.000">${xmlEsc(track.url)}</res></item></DIDL-Lite>`;
+}
+
+const spkState = (s) => ({ PLAYING: 'playing', PAUSED_PLAYBACK: 'paused', TRANSITIONING: 'loading', STOPPED: 'stopped' }[s] || 'stopped');
+
+/** Puts track ti on the speaker and starts it at offset seconds (Play first: many speakers only seek while playing). */
+async function speakerLoad(sess, ti, offset, autoplay = true) {
+  const dev = speakerById(sess.speakerId); const b = sess.book;
+  const tr = { ...speakerTrackUrl(sess.base, b, ti), ti };
+  sess.ti = ti; sess.url = tr.url; sess.pos = offset; sess.state = 'loading'; sess.nearEnd = false; sess.busy = true;
+  try {
+    try { await soap(dev, 'avt', 'Stop'); } catch { /* was idle */ }
+    await soap(dev, 'avt', 'SetAVTransportURI', { CurrentURI: tr.url, CurrentURIMetaData: didl(b, tr, sess.base) });
+    await soap(dev, 'avt', 'Play', { Speed: 1 });
+    if (offset > 1) {
+      for (let i = 0; i < 20; i++) {
+        const st = xmlTag(await soap(dev, 'avt', 'GetTransportInfo'), 'CurrentTransportState');
+        if (st === 'PLAYING' || st === 'PAUSED_PLAYBACK') break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      await soap(dev, 'avt', 'Seek', { Unit: 'REL_TIME', Target: hms(offset) }).catch((e) => log(`Lautsprecher ${dev.name}: Springen ging nicht (${e.message})`));
+    }
+    if (!autoplay) await soap(dev, 'avt', 'Pause').catch(() => {});
+    sess.state = autoplay ? 'playing' : 'paused';
+  } finally { sess.busy = false; }
+}
+
+function speakerSave(sess, force = false) {
+  if (!sess.book || (!force && Date.now() - sess.savedAt < 15000)) return;
+  const pos = sess.book.tracks[sess.ti].start + sess.pos;
+  if (pos < 1) return;
+  sess.savedAt = Date.now();
+  setProgress(sess.userId, `audiobook:${sess.book.id}`, { pos, dur: sess.book.duration, title: sess.book.title, series: sess.book.author });
+}
+
+function speakerEnd(sess, why) {
+  clearInterval(sess.timer);
+  speakerSave(sess, true);
+  if (SPK.sessions.get(sess.speakerId) === sess) SPK.sessions.delete(sess.speakerId);
+  if (why) log(`Lautsprecher ${sess.name}: ${why}`);
+}
+
+/** Follows the speaker: position, next file at the end, stop when someone plays something else on it. */
+async function speakerPoll(sess) {
+  if (sess.busy || sess.polling) return;
+  sess.polling = true;
+  try {
+    const dev = speakerById(sess.speakerId);
+    const [ti, pi] = await Promise.all([soap(dev, 'avt', 'GetTransportInfo'), soap(dev, 'avt', 'GetPositionInfo')]);
+    sess.fails = 0;
+    if (sess.busy) return;
+    const st = xmlTag(ti, 'CurrentTransportState'); const uri = xmlTag(pi, 'TrackURI');
+    if (uri && !uri.includes(`/spk/${sess.book.id}/`) && st !== 'TRANSITIONING') return speakerEnd(sess, 'spielt jetzt etwas anderes');
+    const rel = unhms(xmlTag(pi, 'RelTime')); const dur = sess.book.tracks[sess.ti].duration;
+    if (st === 'PLAYING' || st === 'PAUSED_PLAYBACK') { sess.pos = Math.min(rel, dur); sess.nearEnd = dur - rel < 8; }
+    sess.state = spkState(st);
+    if ((st === 'STOPPED' || st === 'NO_MEDIA_PRESENT') && (sess.nearEnd || (dur && rel >= dur - 2))) {
+      if (sess.ti + 1 < sess.book.tracks.length) { await speakerLoad(sess, sess.ti + 1, 0); return; }
+      sess.pos = 0;
+      setProgress(sess.userId, `audiobook:${sess.book.id}`, { pos: sess.book.duration, dur: sess.book.duration, watched: true, title: sess.book.title, series: sess.book.author });
+      return speakerEnd(sess, `„${sess.book.title}“ fertig gehört`);
+    }
+    if (st === 'STOPPED' && Date.now() - sess.lastCmd > 30 * 60_000) return speakerEnd(sess, 'lange gestoppt, Sitzung beendet');
+    speakerSave(sess, st !== 'PLAYING' && sess.wasPlaying);
+    sess.wasPlaying = st === 'PLAYING';
+  } catch (e) {
+    if (++sess.fails >= 15) speakerEnd(sess, `nicht mehr erreichbar (${e.message})`);
+  } finally { sess.polling = false; }
+}
+
+function speakerView(s) {
+  const sess = SPK.sessions.get(s.id);
+  return { id: s.id, name: s.name, model: s.model, sonos: s.sonos, members: s.members,
+    playing: sess ? { bookId: sess.book.id, title: sess.book.title, user: sess.userId, state: sess.state } : null };
+}
+
+function sessionView(sess) {
+  const b = sess.book;
+  return { speaker: { id: sess.speakerId, name: sess.name }, bookId: b.id, title: b.title, author: b.author, cover: b.cover,
+    pos: b.tracks[sess.ti].start + sess.pos, duration: b.duration, state: sess.state, volume: sess.volume ?? null };
+}
+
+async function speakerVolume(dev, v) {
+  const group = dev.sonos && dev.members > 1 && dev.grc;
+  if (v == null) {
+    const x = group ? await soap(dev, 'grc', 'GetGroupVolume') : await soap(dev, 'rc', 'GetVolume', { Channel: 'Master' });
+    return Number(xmlTag(x, 'CurrentVolume')) || 0;
+  }
+  v = Math.round(Math.max(0, Math.min(100, Number(v) || 0)));
+  if (group) await soap(dev, 'grc', 'SetGroupVolume', { DesiredVolume: v });
+  else await soap(dev, 'rc', 'SetVolume', { Channel: 'Master', DesiredVolume: v });
+  return v;
+}
+
+async function speakerRoute(req, res, p, url, user) {
+  if (p === '/api/speakers' && req.method === 'GET') {
+    speakerBase(req);
+    const refresh = url.searchParams.has('refresh');
+    if (refresh || !SPK.scannedAt) await scanSpeakers(refresh); else scanSpeakers();
+    return send(res, 200, { speakers: [...SPK.speakers.values()].map(speakerView).sort((a, b) => a.name.localeCompare(b.name, 'de')), scanning: !!SPK.scanning });
+  }
+  if (!user) return send(res, 428, { error: 'Bitte Profil wählen', profileRequired: true });
+  if (p === '/api/speakers/mine' && req.method === 'GET') {
+    const sess = [...SPK.sessions.values()].find((x) => x.userId === user.id);
+    return send(res, 200, sess ? sessionView(sess) : {});
+  }
+  if (p === '/api/speakers/play' && req.method === 'POST') {
+    const b0 = await readJson(req);
+    const dev = speakerById(b0.speaker);
+    const book = kidsGuard(user, await absItem(String(b0.bookId || '')));
+    if (!book.tracks.length) throw new HttpError(404, 'Dieses Hörbuch hat keine Audiodateien');
+    const old = SPK.sessions.get(dev.id);
+    if (old) speakerEnd(old);
+    const t = Math.max(0, Math.min(Number(b0.pos) || 0, book.duration - 1));
+    let ti = book.tracks.length - 1; while (ti > 0 && book.tracks[ti].start > t + 0.01) ti--;
+    const sess = { speakerId: dev.id, name: dev.name, userId: user.id, book, base: speakerBase(req), ti, pos: 0, state: 'loading',
+      savedAt: 0, lastCmd: Date.now(), fails: 0, volume: null };
+    SPK.sessions.set(dev.id, sess);
+    try { await speakerLoad(sess, ti, t - book.tracks[ti].start, b0.play !== false); } catch (e) { speakerEnd(sess); throw e; }
+    sess.volume = await speakerVolume(dev).catch(() => null);
+    sess.timer = setInterval(() => speakerPoll(sess), 2000);
+    log(`Lautsprecher ${dev.name}: „${book.title}“ für ${user.name}`);
+    return send(res, 200, sessionView(sess));
+  }
+  if (p === '/api/speakers/cmd' && req.method === 'POST') {
+    const b0 = await readJson(req);
+    const sess = SPK.sessions.get(String(b0.speaker || ''));
+    if (!sess) return send(res, 200, {});
+    const dev = speakerById(sess.speakerId);
+    sess.lastCmd = Date.now();
+    const a = String(b0.action || '');
+    if (a === 'play') { await soap(dev, 'avt', 'Play', { Speed: 1 }); sess.state = 'playing'; }
+    else if (a === 'pause') { await soap(dev, 'avt', 'Pause').catch(() => soap(dev, 'avt', 'Stop')); sess.state = 'paused'; speakerSave(sess, true); }
+    else if (a === 'seek') {
+      const b = sess.book; const t = Math.max(0, Math.min(Number(b0.pos) || 0, b.duration - 1));
+      let ti = b.tracks.length - 1; while (ti > 0 && b.tracks[ti].start > t + 0.01) ti--;
+      const playNow = b0.play ?? sess.state !== 'paused';
+      if (ti === sess.ti && sess.state !== 'stopped') {
+        await soap(dev, 'avt', 'Seek', { Unit: 'REL_TIME', Target: hms(t - b.tracks[ti].start) });
+        sess.pos = t - b.tracks[ti].start;
+        if (playNow && sess.state === 'paused') { await soap(dev, 'avt', 'Play', { Speed: 1 }); sess.state = 'playing'; }
+      } else await speakerLoad(sess, ti, t - b.tracks[ti].start, playNow);
+      speakerSave(sess, true);
+    } else if (a === 'volume') sess.volume = await speakerVolume(dev, b0.volume);
+    else if (a === 'stop') { speakerEnd(sess); await soap(dev, 'avt', 'Stop').catch(() => {}); return send(res, 200, {}); }
+    else throw new HttpError(400, 'Unbekannter Befehl');
+    return send(res, 200, sessionView(sess));
+  }
+  if (p === '/api/speakers/status' && req.method === 'GET') {
+    const sess = SPK.sessions.get(String(url.searchParams.get('speaker') || ''));
+    return send(res, 200, sess ? sessionView(sess) : {});
   }
   return send(res, 404, { error: 'Unbekannter Pfad' });
 }

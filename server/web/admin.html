@@ -66,6 +66,7 @@
       <a href="#services" data-page="services"><i data-ico="link"></i>Dienste</a>
       <a href="#library" data-page="library"><i data-ico="layers"></i>Bibliothek</a>
       <a href="#transcode" data-page="transcode"><i data-ico="settings"></i>Umwandlung</a>
+      <a href="#speakers" data-page="speakers"><i data-ico="volume"></i>Lautsprecher</a>
     </nav>
     <div class="side-foot">
       <a class="btn small" href="/">Zur Mediathek</a>
@@ -200,6 +201,27 @@
         <p class="muted">Besetzung, Bewertungen (TVmaze, Radarr) und Datei-Infos werden ein paar Tage zwischengespeichert.
           Leere den Speicher, wenn neue Infos sofort erscheinen sollen.</p>
         <button class="btn small" id="clearCache">Zwischenspeicher leeren</button> <span class="status" id="cacheMsg"></span>
+      </div>
+    </section>
+
+    <!-- ============ Lautsprecher ============ -->
+    <section class="page" data-page="speakers" data-save>
+      <h1>Lautsprecher</h1>
+      <div class="card">
+        <h2>Gefundene Lautsprecher</h2>
+        <p class="muted">Hörbücher lassen sich auf Sonos und andere Netzwerk-Lautsprecher (DLNA/UPnP) schicken. Der Lautsprecher holt sich das Hörbuch selbst vom Server.
+          Bluetooth-Lautsprecher und AirPlay laufen über das Handy selbst.</p>
+        <button class="btn small" id="spkScan">Suchen</button> <span class="status" id="spkMsg"></span>
+        <div id="spkList" style="margin-top:10px"></div>
+      </div>
+      <div class="card">
+        <h2>Nicht gefunden?</h2>
+        <p class="muted">Läuft CINX in Docker im Netzwerk „Bridge“, kommt die automatische Suche nicht überall durch. Sonos findet CINX trotzdem, andere Lautsprecher trägst du hier mit ihrer IP-Adresse ein (eine pro Zeile).</p>
+        <label for="speakers">IP-Adressen der Lautsprecher</label>
+        <textarea id="speakers" rows="3" class="mono" placeholder="192.168.1.40"></textarea>
+        <label for="speakerBase" style="margin-top:12px">Adresse dieses Servers im Heimnetz</label>
+        <input id="speakerBase" class="mono" placeholder="http://192.168.1.10:8787">
+        <p class="muted" style="font-size:13px;margin-top:6px" id="speakerBaseHint">Über diese Adresse holen die Lautsprecher das Hörbuch ab. Leer lassen: CINX nimmt die Adresse, mit der du CINX im Heimnetz öffnest.</p>
       </div>
     </section>
 

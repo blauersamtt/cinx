@@ -66,6 +66,11 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -121,6 +126,8 @@ import app.heimkino.data.ProwlarrHit
 import app.heimkino.data.RmabBook
 import app.heimkino.data.RmabRequest
 import app.heimkino.data.ServerConfig
+import app.heimkino.data.Speaker
+import app.heimkino.data.Speakers
 import app.heimkino.data.bookLength
 import app.heimkino.data.clock
 import app.heimkino.data.isUnreachable
@@ -733,10 +740,11 @@ fun NowPlayingScreen(onBack: () -> Unit, onBook: (String) -> Unit) {
                         RoundIcon(Icons.Rounded.SkipNext, "Kapitel vor", 30.dp) { app.books.chapter(1) }
                     }
                     Spacer(Modifier.height(18.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        SpeedChip(st.speed) { s -> app.books.setSpeed(s); scope.launch { app.setBookSpeed(s) } }
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (st.speakerId == null) SpeedChip(st.speed) { s -> app.books.setSpeed(s); scope.launch { app.setBookSpeed(s) } }
                         SleepChip(st) { m -> app.books.sleep(m) }
                         GlassChip(Icons.AutoMirrored.Rounded.FormatListBulleted, "Kapitel") { chapters = true }
+                        SpeakerChip(cfg, st)
                     }
                     st.error?.let { e ->
                         Spacer(Modifier.height(10.dp))
@@ -840,6 +848,59 @@ private fun SpeedChip(speed: Float, onSpeed: (Float) -> Unit) {
     }
 }
 
+/** Where the book plays: this device or a network speaker (Sonos, DLNA). Bluetooth goes through the device itself. */
+@Composable
+private fun SpeakerChip(cfg: ServerConfig, st: BookState) {
+    val app = LocalApp.current
+    var open by remember { mutableStateOf(false) }
+    var list by remember { mutableStateOf<List<Speaker>?>(null) }
+    var refresh by remember { mutableStateOf(0) }
+    LaunchedEffect(open, refresh) {
+        if (!open) return@LaunchedEffect
+        list = null
+        list = runCatching { Speakers(cfg).list(refresh > 0) }.getOrElse { emptyList() }
+    }
+    Box {
+        GlassChip(Icons.Rounded.Speaker, st.speakerName ?: "Lautsprecher", active = st.speakerId != null) { open = true }
+        DropdownMenu(open, { open = false }, containerColor = Color(0xFF26272D)) {
+            Text("ABSPIELEN AUF", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, letterSpacing = 1.2.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            DropdownMenuItem(
+                text = { Text(if (app.isTv) "Diesem Fernseher" else "Diesem Gerät", color = if (st.speakerId == null) HK.Accent else Color.White) },
+                leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, null, tint = Color.White) },
+                onClick = { open = false; app.books.toDevice() },
+            )
+            val l = list
+            when {
+                l == null -> DropdownMenuItem(text = { Text("Suche Lautsprecher …", color = Color.White.copy(alpha = 0.6f)) }, onClick = {}, enabled = false)
+                l.isEmpty() -> DropdownMenuItem(text = { Text("Keine Netzwerk-Lautsprecher gefunden", color = Color.White.copy(alpha = 0.6f)) }, onClick = {}, enabled = false)
+                else -> l.forEach { sp ->
+                    val on = st.speakerId == sp.id
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(sp.name, color = if (on) HK.Accent else Color.White)
+                                if (sp.playing != null && !on) Text("spielt „${sp.playing.title}“", color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Speaker, null, tint = Color.White) },
+                        onClick = { open = false; if (!on) app.books.toSpeaker(sp) },
+                    )
+                }
+            }
+            if (st.speakerId != null) {
+                val v = st.volume ?: 0
+                DropdownMenuItem(text = { Text("Lauter  ($v)", color = Color.White) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, tint = Color.White) },
+                    onClick = { app.books.setVolume((v + 5).coerceAtMost(100)) })
+                DropdownMenuItem(text = { Text("Leiser", color = Color.White) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.VolumeDown, null, tint = Color.White) },
+                    onClick = { app.books.setVolume((v - 5).coerceAtLeast(0)) })
+            }
+            if (l != null) DropdownMenuItem(text = { Text("Neu suchen", color = Color.White.copy(alpha = 0.7f)) }, leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = Color.White.copy(alpha = 0.7f)) },
+                onClick = { refresh++ })
+        }
+    }
+}
+
 @Composable
 private fun SleepChip(st: BookState, onSleep: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
@@ -924,7 +985,7 @@ fun MiniBookPlayer(onOpen: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(b.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(st.chapter?.title?.ifBlank { null } ?: b.author, style = MaterialTheme.typography.bodySmall, color = HK.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text((st.chapter?.title?.ifBlank { null } ?: b.author) + (st.speakerName?.let { "  ·  auf $it" } ?: ""), style = MaterialTheme.typography.bodySmall, color = HK.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = { app.books.skip(-30.0) }) { Icon(Icons.Rounded.Replay30, "30 Sekunden zurück") }
             IconButton(onClick = { app.books.toggle() }) {

@@ -510,6 +510,8 @@
     rate: Math.min(2, Math.max(0.8, Number(localStorage.getItem('ab.rate')) || 1)),
     sleep: null, audio: null, ctx: null, analyser: null, graphFailed: false, lastSave: 0, lastChapter: -1, lastPosState: 0,
     listeners: new Set(),
+    // Playing on a network speaker (Sonos, DLNA): this page is only the remote control, the server follows the speaker.
+    remote: null, remoteTimer: null,
 
     on(f) { this.listeners.add(f); return () => this.listeners.delete(f); },
     emit() { for (const f of [...this.listeners]) { try { f(); } catch (err) { console.error(err); } } },
@@ -518,6 +520,7 @@
       if (this.audio) return this.audio;
       const a = new Audio();
       a.preload = 'auto';
+      a.setAttribute('x-webkit-airplay', 'allow');
       this.audio = a;
       a.addEventListener('play', () => { this.playing = true; this.emit(); });
       a.addEventListener('pause', () => { this.playing = false; this.save(); this.emit(); });
@@ -541,6 +544,8 @@
     // Web Audio graph for the visualizer. Same origin (CINX pipes the files), so the analyser gets real data.
     setupGraph() {
       if (this.ctx || this.graphFailed) return;
+      // iPhone/iPad: a Web Audio graph would stop the sound in the background and keep it off AirPlay.
+      if (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) { this.graphFailed = true; return; }
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
         this.ctx = new AC();
@@ -556,6 +561,7 @@
     get loaded() { return !!this.book && this.srcBook === this.book.id; },
     get time() {
       if (!this.book) return 0;
+      if (this.remote) return Math.min(this.book.duration, this.remote.pos + (this.remote.state === 'playing' ? (Date.now() - this.remote.at) / 1000 : 0));
       if (!this.loaded) return this.idlePos || 0;
       const t = this.book.tracks[this.ti];
       return (t ? t.start : 0) + (this.pendingSeek ?? this.audio.currentTime ?? 0);
@@ -568,6 +574,7 @@
     },
 
     load(t, autoplay) {
+      if (this.remote) { this.rcmd('seek', { pos: t, play: !!autoplay }, { pos: t, state: autoplay ? 'loading' : 'paused' }); return; }
       const b = this.book; const a = this.ensureAudio();
       if (!b.tracks.length) { toast('Dieses Hörbuch hat keine Audiodateien.'); return; }
       t = Math.max(0, Math.min(t, Math.max(0, b.duration - 0.5)));
@@ -595,10 +602,21 @@
       localStorage.setItem('ab.last', b.id);
       ui.ensure();
       this.media();
+      if (this.remote && !same) { this.toSpeaker({ id: this.remote.id, name: this.remote.name }, start); if (full) ui.openNow(); return; }
       this.load(start, true);
       if (full) ui.openNow();
     },
     async restore() {
+      try {
+        const r = await api('/api/speakers/mine');
+        if (r.bookId && !this.book) {
+          const b = await getBook(r.bookId);
+          this.book = b; this.srcBook = null; this.idlePos = r.pos || 0;
+          this.applyRemote(r);
+          ui.ensure(); this.media(); this.emit();
+          return;
+        }
+      } catch { /* no speakers */ }
       const id = localStorage.getItem('ab.last');
       if (!id || this.book) return;
       const p = prog(id);
@@ -613,6 +631,7 @@
 
     play() {
       if (!this.book) return;
+      if (this.remote) { this.rcmd('play', {}, { state: 'loading' }); return; }
       const a = this.ensureAudio();
       if (!this.loaded) { this.load(this.idlePos || 0, true); return; }
       this.setupGraph();
@@ -622,9 +641,13 @@
       const pr = a.play();
       if (pr) pr.catch((err) => { if (err.name === 'NotAllowedError') toast('Zum Abspielen bitte nochmal tippen'); });
     },
-    pause() { if (this.audio && !this.audio.paused) this.audio.pause(); },
+    pause() {
+      if (this.remote) { this.rcmd('pause', {}, { pos: this.time, state: 'paused' }); return; }
+      if (this.audio && !this.audio.paused) this.audio.pause();
+    },
     toggle() {
       if (!this.book) return;
+      if (this.remote) { if (this.remote.state === 'playing' || this.remote.state === 'loading') this.pause(); else this.play(); return; }
       if (this.audio && !this.audio.paused) this.pause();
       else if (this.loaded && this.time >= this.book.duration - 1) this.load(0, true);
       else this.play();
@@ -649,6 +672,7 @@
       this.emit();
     },
     setRate(r) {
+      if (this.remote && r !== 1) { toast('Lautsprecher spielen nur in normalem Tempo.'); return; }
       this.rate = r;
       localStorage.setItem('ab.rate', String(r));
       if (this.audio) this.audio.playbackRate = r;
@@ -665,6 +689,7 @@
     },
     sleepLeft() { return this.sleep?.mode === 'time' ? Math.max(0, (this.sleep.until - Date.now()) / 1000) : null; },
     fadeOut() {
+      if (this.remote) { this.pause(); toast('Gute Nacht. Der Schlaf-Timer hat pausiert.'); return; }
       const a = this.audio; let v = 1;
       clearInterval(this.fadeTimer);
       this.fadeTimer = setInterval(() => {
@@ -687,7 +712,7 @@
     },
     save(keepalive = false) {
       const b = this.book;
-      if (!b || !this.loaded) return;
+      if (!b || !this.loaded || this.remote) return; // on a speaker the server saves
       const pos = this.time;
       if (pos < 1) return;
       this.lastSave = Date.now();
@@ -702,6 +727,7 @@
       api('/api/progress', { method: 'POST', body }).then((v) => { C.progress.data[key] = v; }).catch(() => {});
     },
     stop(saveIt = true) {
+      if (this.remote) { api('/api/speakers/cmd', { method: 'POST', body: { speaker: this.remote.id, action: 'stop' } }).catch(() => {}); this.endRemote(); }
       if (saveIt) this.save();
       if (this.audio) { this.audio.pause(); this.audio.removeAttribute('src'); this.audio.load(); }
       this.book = null; this.srcBook = null; this.playing = false; this.sleep = null;
@@ -710,6 +736,67 @@
       ui.closeNow();
       this.emit();
     },
+
+    // ---- network speakers
+    applyRemote(v) {
+      if (!v || !v.speaker) return this.endRemote(true);
+      this.remote = { id: v.speaker.id, name: v.speaker.name, pos: v.pos, state: v.state, volume: v.volume, at: Date.now() };
+      this.playing = v.state === 'playing' || v.state === 'loading';
+      this.buffering = v.state === 'loading';
+      if (!this.remoteTimer) {
+        this.remoteTimer = setInterval(() => {
+          if (!this.remote) return;
+          this.tick();
+          if (Date.now() - (this.remote.polled || 0) >= 2000 && !this.remote.busy) {
+            this.remote.polled = Date.now();
+            api(`/api/speakers/status?speaker=${encodeURIComponent(this.remote.id)}`).then((r) => { if (this.remote && !this.remote.busy) this.applyRemote(r); }).catch(() => {});
+          }
+        }, 1000);
+      }
+      this.emit();
+    },
+    endRemote(byServer = false) {
+      const r = this.remote;
+      if (!r) return;
+      clearInterval(this.remoteTimer); this.remoteTimer = null;
+      this.idlePos = r.pos; this.remote = null; this.srcBook = null; this.playing = false; this.buffering = false;
+      if (byServer) toast(`${r.name}: Wiedergabe beendet`);
+      this.emit();
+    },
+    async rcmd(action, body = {}, optimistic = {}) {
+      const r = this.remote;
+      if (!r) return;
+      Object.assign(r, optimistic, { at: Date.now(), busy: true });
+      this.playing = r.state === 'playing' || r.state === 'loading'; this.buffering = r.state === 'loading';
+      this.emit();
+      try { const v = await api('/api/speakers/cmd', { method: 'POST', body: { speaker: r.id, action, ...body } }); if (this.remote === r) { r.busy = false; this.applyRemote(v); } }
+      catch (err) { r.busy = false; toast(err.message); }
+    },
+    async toSpeaker(sp, from = this.time) {
+      const b = this.book;
+      if (!b) return;
+      if (this.audio && !this.audio.paused) this.audio.pause();
+      this.save();
+      clearInterval(this.fadeTimer);
+      if (this.rate !== 1) this.setRate(1);
+      this.remote = { id: sp.id, name: sp.name, pos: from, state: 'loading', at: Date.now(), busy: true };
+      this.playing = true; this.buffering = true; this.emit();
+      try {
+        const v = await api('/api/speakers/play', { method: 'POST', body: { speaker: sp.id, bookId: b.id, pos: from } });
+        this.remote.busy = false;
+        this.applyRemote(v);
+        toast(`Spielt auf ${sp.name}`);
+      } catch (err) { toast(err.message); this.remote.busy = false; this.endRemote(); this.load(from, false); }
+    },
+    toDevice() {
+      const r = this.remote;
+      if (!r) return;
+      const t = this.time;
+      api('/api/speakers/cmd', { method: 'POST', body: { speaker: r.id, action: 'stop' } }).catch(() => {});
+      this.endRemote();
+      this.load(t, true);
+    },
+    setVolume(v) { if (this.remote) this.rcmd('volume', { volume: v }, { volume: v }); },
 
     // Lock screen / headphone buttons.
     media() {
@@ -847,6 +934,7 @@
         const b = player.book; if (!b) return;
         C.castMenu(e.currentTarget, () => ({ kind: 'audiobook', key: `audiobook:${b.id}`, title: b.title, pos: player.time }), () => player.stop());
       } }, ico('tv'), el('span', {}, 'Auf TV'));
+      n.spkBtn = el('button', { class: 'ab-pill', 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); this.menu('speaker'); } }, ico('volume'), el('span', {}, 'Lautsprecher'));
       n.pop = el('div', { class: 'ab-pop hidden', role: 'menu' });
       n.list = el('div', { class: 'ab-panel-list' });
       n.panel = el('aside', { class: 'ab-panel', 'aria-label': 'Kapitel' },
@@ -883,7 +971,7 @@
             n.play,
             el('button', { class: 'ab-now-icon ab-skip', 'aria-label': '30 Sekunden vor', title: '30 Sekunden vor', onclick: () => player.skip(30) }, ico('fwd15'), el('span', {}, '30')),
             el('button', { class: 'ab-now-icon', 'aria-label': 'Nächstes Kapitel', title: 'Nächstes Kapitel', onclick: () => player.nextChapter() }, ico('skipForward'))),
-          el('div', { class: 'ab-now-extra' }, n.rateBtn, n.sleepBtn, n.chapBtn, n.castBtn, n.pop),
+          el('div', { class: 'ab-now-extra' }, n.rateBtn, n.sleepBtn, n.chapBtn, n.spkBtn, n.castBtn, n.pop),
           n.total),
         n.panel);
       document.body.append(this.nowEl);
@@ -897,7 +985,8 @@
       pop.dataset.kind = kind;
       pop.textContent = '';
       const opt = (label, on, fn) => el('button', { class: `ab-pop-opt${on ? ' on' : ''}`, role: 'menuitemradio', 'aria-checked': on ? 'true' : 'false', onclick: () => { fn(); show(pop, false); } }, on ? ico('check') : el('i', { class: 'ab-pop-gap' }), label);
-      if (kind === 'rate') {
+      if (kind === 'speaker') this.speakerMenu(pop, opt);
+      else if (kind === 'rate') {
         pop.append(el('div', { class: 'ab-pop-h' }, 'Geschwindigkeit'));
         [0.8, 0.9, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2].forEach((r) => pop.append(opt(fmtRate(r), Math.abs(player.rate - r) < 0.001, () => player.setRate(r))));
       } else {
@@ -907,8 +996,36 @@
         [15, 30, 45, 60].forEach((m) => pop.append(opt(`${m} Minuten`, false, () => player.setSleep(m))));
         pop.append(opt('Ende des Kapitels', s?.mode === 'chapter', () => player.setSleep('chapter')));
       }
-      pop.classList.toggle('right', kind === 'sleep');
+      pop.classList.toggle('right', kind === 'sleep' || kind === 'speaker');
       show(pop, true);
+    },
+
+    async speakerMenu(pop, opt, refresh = false) {
+      const fill = (list, scanning) => {
+        pop.textContent = '';
+        pop.append(el('div', { class: 'ab-pop-h' }, 'Abspielen auf'));
+        pop.append(opt('Diesem Gerät', !player.remote, () => player.toDevice()));
+        const a = player.audio;
+        if (window.WebKitPlaybackTargetAvailabilityEvent && a?.webkitShowPlaybackTargetPicker) {
+          pop.append(el('button', { class: 'ab-pop-opt', onclick: () => { show(pop, false); if (player.remote) player.toDevice(); a.webkitShowPlaybackTargetPicker(); } }, ico('airplay'), 'AirPlay …'));
+        }
+        if (list) for (const sp of list) {
+          const on = player.remote?.id === sp.id;
+          const busy = sp.playing && !on ? ` · spielt „${sp.playing.title}“` : '';
+          pop.append(opt(`${sp.name}${busy}`, on, () => { if (!on) player.toSpeaker(sp); }));
+        } else pop.append(el('div', { class: 'ab-pop-note' }, 'Suche Lautsprecher …'));
+        if (list && !list.length) pop.append(el('div', { class: 'ab-pop-note' }, 'Keine Netzwerk-Lautsprecher gefunden. Bluetooth verbindest du am Gerät selbst.'));
+        if (player.remote) {
+          const vol = el('input', { type: 'range', min: 0, max: 100, value: player.remote.volume ?? 30, class: 'ab-vol', 'aria-label': 'Lautstärke' });
+          vol.addEventListener('click', (e) => e.stopPropagation());
+          vol.addEventListener('change', () => player.setVolume(Number(vol.value)));
+          pop.append(el('div', { class: 'ab-pop-vol' }, ico('volume'), vol));
+        }
+        if (list && !scanning) pop.append(el('button', { class: 'ab-pop-opt ab-pop-small', onclick: (e) => { e.stopPropagation(); this.speakerMenu(pop, opt, true); } }, el('i', { class: 'ab-pop-gap' }), 'Neu suchen'));
+      };
+      fill(null);
+      try { const r = await api(`/api/speakers${refresh ? '?refresh=1' : ''}`); if (pop.dataset.kind === 'speaker') fill(r.speakers, r.scanning); }
+      catch (err) { if (pop.dataset.kind === 'speaker') { fill([]); toast(err.message); } }
     },
 
     togglePanel(force) {
@@ -978,7 +1095,7 @@
         if (!b.cover) m.cover.append(ico('headphones'));
         m.title.textContent = b.title;
       }
-      m.chap.textContent = b.chapters.length > 1 ? chapName : b.author;
+      m.chap.textContent = (b.chapters.length > 1 ? chapName : b.author) + (player.remote ? ` · auf ${player.remote.name}` : '');
       m.fill.style.width = `${(inC / len) * 100}%`;
       m.time.textContent = `${fmtClock(inC)} / ${fmtClock(len)}`;
       this.setPlayIcon(m.play, player.playing, player.buffering && player.playing);
@@ -1010,6 +1127,8 @@
       n.total.textContent = `${b.chapters.length > 1 ? `Kapitel ${ci + 1} von ${b.chapters.length} · ` : ''}${fmtClock(t)} von ${fmtClock(b.duration)} · noch ${fmtDur(left) || '0 Min.'}`;
       this.setPlayIcon(n.play, player.playing, player.buffering && player.playing);
       n.rateBtn.lastChild.textContent = fmtRate(player.rate);
+      n.spkBtn.lastChild.textContent = player.remote ? player.remote.name : 'Lautsprecher';
+      n.spkBtn.classList.toggle('on', !!player.remote);
       const sl = player.sleepLeft();
       n.sleepBtn.lastChild.textContent = player.sleep ? (sl != null ? fmtClock(sl) : 'Kapitelende') : 'Schlaf-Timer';
       n.sleepBtn.classList.toggle('on', !!player.sleep);
