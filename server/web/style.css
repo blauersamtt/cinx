@@ -633,3 +633,12 @@ html[data-theme="light"] .score.rt b, html[data-theme="light"] .score.tvmaze b {
 .pop-info b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pop-info .bar { margin-top: 6px; }
 @media (max-width: 900px) { .dash { grid-template-columns: 1fr; } }
+
+/* Downloads: pause + cancel side by side; cancel asks once ("Abbrechen?") before it acts. */
+.dlbtns { display: flex; gap: 6px; align-items: center; }
+.iconbtn.danger-soft:hover, .iconbtn.danger-soft:focus-visible { color: var(--danger); }
+.iconbtn.danger-soft.armed { display: inline-flex; align-items: center; width: auto; padding: 0 12px; gap: 6px; border-radius: 999px; background: var(--danger); color: #fff; font-weight: 600; font-size: 13px; }
+/* Title page for Entdecken: small line above the title */
+.dkicker { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.dkicker .kindtag { position: static; }
+.dinfo .status:empty { display: none; }

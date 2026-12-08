@@ -135,6 +135,15 @@ fun SettingsScreen(onBack: () -> Unit, onProfiles: () -> Unit = {}) {
             }
         }
 
+        SettingsCard("Darstellung", "Hell, Dunkel (Graphit) oder wie das System eingestellt ist.") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ThemeMode.entries.forEach { m ->
+                    val key = m.name.lowercase()
+                    Pill(m.label, selected = (state?.theme ?: "system") == key) { scope.launch { app.setTheme(key) } }
+                }
+            }
+        }
+
         Text(
             "Keine Konten, keine Cloud, kein Tracking. Die App spricht nur mit deinen eigenen Servern; was du schaust, " +
                 "speichert der Server pro Profil. Für unterwegs: Tailscale/WireGuard statt offener Ports.\n" +

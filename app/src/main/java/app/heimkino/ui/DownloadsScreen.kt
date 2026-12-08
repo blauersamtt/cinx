@@ -3,6 +3,8 @@ package app.heimkino.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,13 +19,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +79,7 @@ fun DownloadsScreen(onSettings: () -> Unit) {
     var history by remember { mutableStateOf<List<SabHistorySlot>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var poke by remember { mutableIntStateOf(0) }
+    var cancelling by remember { mutableStateOf<SabSlot?>(null) }
 
     // Live polling while the screen is visible: queue every 2 s, history every 10 s.
     LaunchedEffect(sab, poke) {
@@ -95,6 +101,22 @@ fun DownloadsScreen(onSettings: () -> Unit) {
 
     fun act(block: suspend () -> Unit) {
         scope.launch { runCatching { block() }.onFailure { error = it.message }; poke++ }
+    }
+
+    cancelling?.let { slot ->
+        AlertDialog(
+            onDismissRequest = { cancelling = null },
+            title = { Text("Download abbrechen?") },
+            text = { Text("„${slot.cleanName}“ wird gestoppt und was schon geladen ist, wird gelöscht.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    cancelling = null
+                    queue = queue?.let { it.copy(slots = it.slots.filter { s -> s.nzo_id != slot.nzo_id }) }
+                    act { sab.delete(slot.nzo_id) }
+                }) { Text("Abbrechen", color = HK.Danger) }
+            },
+            dismissButton = { TextButton(onClick = { cancelling = null }) { Text("Weiterladen") } },
+        )
     }
 
     val q = queue
@@ -122,7 +144,7 @@ fun DownloadsScreen(onSettings: () -> Unit) {
                 }
             } else {
                 items(q.slots, key = { it.nzo_id }) { slot ->
-                    QueueRow(slot, queuePaused = q.paused) {
+                    QueueRow(slot, queuePaused = q.paused, onCancel = { cancelling = slot }) {
                         act { if (slot.isPaused) sab.resume(slot.nzo_id) else sab.pause(slot.nzo_id) }
                     }
                 }
@@ -138,6 +160,7 @@ fun DownloadsScreen(onSettings: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SummaryCard(q: SabQueue) {
     Column(
@@ -158,7 +181,7 @@ private fun SummaryCard(q: SabQueue) {
             style = MaterialTheme.typography.headlineLarge,
         )
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("${size(q.mbleft)} übrig", color = HK.Muted, style = MaterialTheme.typography.bodyMedium)
             if (q.slots.isNotEmpty()) Text("Restzeit ${q.timeleft}", color = HK.Muted, style = MaterialTheme.typography.bodyMedium)
             Text("${q.slots.size} in der Warteschlange", color = HK.Muted, style = MaterialTheme.typography.bodyMedium)
@@ -168,7 +191,7 @@ private fun SummaryCard(q: SabQueue) {
 }
 
 @Composable
-private fun QueueRow(slot: SabSlot, queuePaused: Boolean, onToggle: () -> Unit) {
+private fun QueueRow(slot: SabSlot, queuePaused: Boolean, onCancel: () -> Unit, onToggle: () -> Unit) {
     val paused = slot.isPaused || queuePaused
     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -180,6 +203,9 @@ private fun QueueRow(slot: SabSlot, queuePaused: Boolean, onToggle: () -> Unit) 
             }
             IconButton(onClick = onToggle) {
                 Icon(if (slot.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, if (slot.isPaused) "Fortsetzen" else "Pausieren")
+            }
+            IconButton(onClick = onCancel) {
+                Icon(Icons.Rounded.Close, "Abbrechen", tint = HK.Muted)
             }
         }
         Spacer(Modifier.height(6.dp))

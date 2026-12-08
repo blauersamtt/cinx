@@ -94,6 +94,12 @@ class AppContainer(context: Context) {
 
     val playChoices = mutableMapOf<String, PlayChoice>()
 
+    /** Audiobook player; keeps playing across screens and in the background. */
+    val books = app.heimkino.audio.BookPlayer(context.applicationContext, scope) { cfg, book, pos, watched ->
+        scope.launch { runCatching { progressRepo.reportBook(cfg, book, pos, watched) } }
+    }
+    val bookProgress: StateFlow<Map<String, Progress>> get() = progressRepo.books
+
     val deviceName: String = run {
         val model = listOf(Build.MANUFACTURER, Build.MODEL).filter { !it.isNullOrBlank() }.distinct()
             .joinToString(" ").replaceFirstChar { it.uppercase() }.take(48)
@@ -115,6 +121,7 @@ class AppContainer(context: Context) {
 
     private fun onActiveChanged(cfg: ServerConfig?) {
         checkJob?.cancel()
+        books.reset()
         progressRepo.clear()
         Library.invalidate()
         needProfile.value = false
@@ -144,7 +151,7 @@ class AppContainer(context: Context) {
     suspend fun afterProfile(cfg: ServerConfig) {
         runCatching { serverInfo(cfg) }.onSuccess { info ->
             updateServer(cfg.id) {
-                it.copy(radarr = info.radarr, sonarr = info.sonarr, sab = info.sab, canRequest = info.user?.canRequest ?: it.canRequest, kids = info.user?.kids ?: it.kids)
+                it.copy(radarr = info.radarr, sonarr = info.sonarr, sab = info.sab, audiobooks = info.audiobooks, bookRequests = info.bookRequests, canRequest = info.user?.canRequest ?: it.canRequest, kids = info.user?.kids ?: it.kids)
             }
         }
         val pair = "${cfg.id}|${cfg.profileId}"
@@ -187,6 +194,14 @@ class AppContainer(context: Context) {
             val list = st.servers.filter { it.id != id }
             st.copy(servers = list, activeId = if (st.activeId == id) list.firstOrNull()?.id.orEmpty() else st.activeId)
         }
+    }
+
+    suspend fun setTheme(theme: String) {
+        store.update { it.copy(theme = theme) }
+    }
+
+    suspend fun setBookSpeed(speed: Float) {
+        store.update { it.copy(bookSpeed = speed) }
     }
 
     suspend fun activate(id: String) {

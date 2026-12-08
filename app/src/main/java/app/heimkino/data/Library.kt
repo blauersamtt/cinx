@@ -446,6 +446,15 @@ class Library(private val cfg: ServerConfig) {
 
     fun proxied(remote: String) = "$b/image?u=${remote.enc()}"
 
+    /** YouTube key of the trailer the server found (Radarr, else TMDB; series: per season when [season] > 0). */
+    suspend fun trailer(kind: Kind, id: Int, season: Int = 0): String? {
+        val k = when (kind) { Kind.Movie -> "movie"; Kind.Series -> "series"; Kind.Episode -> return null }
+        val text = Net.get("$b/trailer/$k/$id" + (if (season > 0) "?season=$season" else ""), cfg.auth)
+        val el = Net.json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject ?: return null
+        val t = el["trailer"] as? kotlinx.serialization.json.JsonObject ?: return null
+        return (t["key"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{6,20}")) }
+    }
+
     suspend fun probe(kind: Kind, id: Int): Probe =
         get("/probe/${kindPath(kind)}/$id?lang=${java.util.Locale.getDefault().language}", Probe.serializer())
 
@@ -492,7 +501,15 @@ data class ServerInfo(
     val hwaccel: String = "none",
     val user: ProfileInfo? = null,
     val shared: Boolean = true,
-)
+    val tmdb: Boolean = false,
+    /** Audiobookshelf is set up. */
+    val audiobooks: Boolean = false,
+    /** false, "rmab" or "prowlarr": how new audiobooks can be requested. */
+    val audiobookRequests: kotlinx.serialization.json.JsonElement? = null,
+) {
+    val bookRequests: String
+        get() = (audiobookRequests as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+}
 
 @Serializable
 data class ProfileInfo(

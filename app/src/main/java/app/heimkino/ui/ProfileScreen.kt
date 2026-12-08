@@ -120,7 +120,7 @@ fun ProfileScreen(onDone: () -> Unit, onSettings: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.radialGradient(listOf(Color(0xFF2A160F), HK.Bg), radius = 1400f))
+            .background(Brush.radialGradient(listOf(HK.Glow, HK.Bg), radius = 1400f))
             .systemBarsPadding(),
     ) {
         Wordmark(Modifier.padding(24.dp), height = 26.dp)

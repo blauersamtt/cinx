@@ -164,7 +164,7 @@ fun ThinProgress(
     modifier: Modifier = Modifier,
     height: Dp = 3.dp,
     color: Color = HK.Accent,
-    track: Color = Color.White.copy(alpha = 0.25f),
+    track: Color = HK.Text.copy(alpha = 0.2f),
 ) {
     Box(modifier.height(height).clip(RoundedCornerShape(height)).background(track)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).background(color))
@@ -192,8 +192,8 @@ fun Pill(text: String, selected: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(CircleShape)
-            .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent)
-            .border(1.dp, Color.White.copy(alpha = if (selected) 0f else 0.4f), CircleShape)
+            .background(if (selected) HK.Text.copy(alpha = 0.16f) else Color.Transparent)
+            .border(1.dp, HK.Text.copy(alpha = if (selected) 0f else 0.35f), CircleShape)
             .focusRing(CircleShape, 1.04f)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp),
@@ -223,15 +223,15 @@ fun PrimaryButton(text: String, icon: ImageVector?, modifier: Modifier = Modifie
 }
 
 @Composable
-fun SecondaryButton(text: String, icon: ImageVector?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+fun SecondaryButton(text: String, icon: ImageVector?, modifier: Modifier = Modifier, enabled: Boolean = true, onImage: Boolean = false, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.focusRing(zoom = 1.04f).height(46.dp),
         shape = RoundedCornerShape(6.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = Color.White.copy(alpha = 0.18f),
-            contentColor = Color.White,
+            containerColor = if (onImage) Color.White.copy(alpha = 0.18f) else HK.Chip,
+            contentColor = if (onImage) Color.White else HK.Text,
             disabledContainerColor = HK.Surface2,
             disabledContentColor = HK.Muted,
         ),

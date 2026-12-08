@@ -177,7 +177,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpe
                 Row(Modifier.statusBarsPadding().padding(start = hPad - 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.focusRing(CircleShape, 1.1f).clip(CircleShape).background(Color.Black.copy(alpha = 0.35f)),
+                        modifier = Modifier.focusRing(CircleShape, 1.1f).clip(CircleShape).background(HK.Surface.copy(alpha = 0.7f)),
                     ) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück") }
                 }
             }
@@ -324,6 +324,11 @@ private fun HeaderInfo(
 ) {
     val context = LocalContext.current
     val p = progress[it.key]
+    val cfgT = app.heimkino.rememberConfig()
+    var trailerKey by remember(it.key) { mutableStateOf(it.trailer) }
+    LaunchedEffect(it.key, cfgT.base) {
+        if (it.kind != Kind.Episode) runCatching { Library(cfgT).trailer(it.kind, it.id) }.getOrNull()?.let { k -> trailerKey = k }
+    }
     Column {
         // Titles
         if (it.kind == Kind.Episode) {
@@ -354,7 +359,7 @@ private fun HeaderInfo(
             if (p?.watched == true) add("Gesehen")
         }
         if (line1.isNotEmpty()) {
-            Text(line1.joinToString(" · "), style = MaterialTheme.typography.titleSmall, color = HK.Bernstein)
+            Text(line1.joinToString(" · "), style = MaterialTheme.typography.titleSmall, color = HK.Highlight)
             Spacer(Modifier.height(6.dp))
         }
 
@@ -411,7 +416,7 @@ private fun HeaderInfo(
             if (it.kind != Kind.Series || eps.orEmpty().any { e -> e.playable }) {
                 SecondaryButton("Gesehen", if (watched) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked) { onWatched(!watched) }
             }
-            it.trailer?.let { yt ->
+            trailerKey?.let { yt ->
                 SecondaryButton("Trailer", Icons.Rounded.Movie) {
                     try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$yt")))

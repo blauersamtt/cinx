@@ -77,13 +77,37 @@ class ProgressRepo {
 
     private fun ownerOf(cfg: ServerConfig) = "${cfg.id}|${cfg.profileKey}"
 
-    fun clear() { _all.value = emptyMap(); owner = "" }
+    /** Audiobook progress by book id (server keys "audiobook:<id>"). Title holds the book title, seriesTitle the author. */
+    private val _books = MutableStateFlow<Map<String, Progress>>(emptyMap())
+    val books: StateFlow<Map<String, Progress>> = _books
+
+    fun clear() { _all.value = emptyMap(); _books.value = emptyMap(); owner = "" }
 
     suspend fun refresh(cfg: ServerConfig) {
         if (!cfg.hasServer) return
         val raw = Net.json.decodeFromString(progressMap, Net.get(cfg.base + "/api/progress", cfg.auth))
         owner = ownerOf(cfg)
         _all.value = raw.mapNotNull { (k, v) -> appKey(k)?.let { it to v.toProgress(it) } }.toMap()
+        _books.value = raw.filterKeys { it.startsWith("audiobook:") }.map { (k, v) -> k.removePrefix("audiobook:") to v.toProgress(k) }.toMap()
+    }
+
+    /** Position of an audiobook (seconds); [watched] marks it as heard. */
+    suspend fun reportBook(cfg: ServerConfig, book: Book, posSec: Double, watched: Boolean? = null) {
+        val body = buildJsonObject {
+            put("key", book.progressKey)
+            put("pos", Math.round(posSec * 10) / 10.0)
+            put("dur", book.duration)
+            if (watched != null) put("watched", watched)
+            put("title", book.title)
+            put("series", book.author)
+        }
+        val mine = owner == ownerOf(cfg)
+        if (mine) {
+            val seen = watched ?: (book.duration > 0 && posSec >= book.duration * 0.98)
+            _books.value = _books.value + (book.id to Progress(book.progressKey, if (watched == true) 0 else (posSec * 1000).toLong(), (book.duration * 1000).toLong(), System.currentTimeMillis(), seen, book.title, 0, book.author))
+        }
+        val answer = Net.json.decodeFromString(ServerProgress.serializer(), Net.post(cfg.base + "/api/progress", body.toString(), cfg.auth))
+        if (owner == ownerOf(cfg)) _books.value = _books.value + (book.id to answer.toProgress(book.progressKey))
     }
 
     /** Reports the position; [watched] null lets the server decide (>= 92 % counts as seen). */

@@ -226,7 +226,7 @@ private fun HomeContent(
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
             Column(
-                Modifier.background(Brush.verticalGradient(listOf(Color(0xFF2A1810), HK.Bg))),
+                Modifier.background(Brush.verticalGradient(listOf(HK.Glow, HK.Bg))),
             ) {
                 Row(
                     Modifier.statusBarsPadding().fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp),
@@ -245,7 +245,7 @@ private fun HomeContent(
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(50))
-                                .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(50))
+                                .border(1.dp, HK.Text.copy(alpha = 0.35f), RoundedCornerShape(50))
                                 .padding(2.dp),
                         ) {
                             IconButton(onClick = { setFilter(Filter.All) }, modifier = Modifier.heightIn(max = 30.dp)) {
@@ -389,7 +389,7 @@ private fun androidx.compose.foundation.layout.BoxScope.KindTag(kind: app.heimki
     val movie = kind == app.heimkino.data.Kind.Movie
     androidx.compose.material3.Text(
         if (movie) "FILM" else "SERIE",
-        color = if (movie) HK.Text else androidx.compose.ui.graphics.Color.Black,
+        color = if (movie) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Black,
         fontSize = 10.sp,
         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
         modifier = Modifier
@@ -432,7 +432,7 @@ private fun HeroCard(item: Media, playLabel: String, onPlay: () -> Unit, onInfo:
                     modifier = Modifier.fillMaxWidth(0.75f).height(84.dp),
                 )
             } else {
-                Text(item.title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                Text(item.title, style = MaterialTheme.typography.headlineMedium, color = Color.White, textAlign = TextAlign.Center)
             }
             if (item.genres.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
@@ -445,7 +445,7 @@ private fun HeroCard(item: Media, playLabel: String, onPlay: () -> Unit, onInfo:
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PrimaryButton(playLabel, Icons.Rounded.PlayArrow, Modifier.weight(1f).tvInitialFocus(), onClick = onPlay)
-                SecondaryButton("Info", Icons.Outlined.Info, Modifier.weight(1f), onClick = onInfo)
+                SecondaryButton("Info", Icons.Outlined.Info, Modifier.weight(1f), onImage = true, onClick = onInfo)
             }
         }
     }

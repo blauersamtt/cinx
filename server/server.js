@@ -2073,6 +2073,12 @@ async function handle(req, res) {
     }
     return send(res, 200, { trailer: await trailerFor(m[1], m[2], season).catch(() => null) });
   }
+  if ((m = /^\/trailer\/tmdb\/(movie|tv)\/(\d+)$/.exec(p))) {
+    // Titles not in the library yet (Entdecken). Kids profiles get none: their age rating is not known here.
+    if (!S.tmdbKey || req.ctx?.user?.maxAge > 0) return send(res, 200, { trailer: null });
+    const t = await cached(`trailer:tmdb:${m[1]}:${m[2]}`, 86400_000, () => tmdbVideos(`/${m[1]}/${m[2]}/videos`)).catch(() => null);
+    return send(res, 200, { trailer: t });
+  }
   if ((m = /^\/meta\/(movie|series|episode)\/(\d+)$/.exec(p))) {
     const kind = m[1] === 'series' ? 'series' : m[1];
     if (kind === 'series') {
