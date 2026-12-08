@@ -508,6 +508,7 @@
   const player = {
     book: null, ti: 0, srcBook: null, pendingSeek: null, idlePos: 0, playing: false, buffering: false,
     rate: Math.min(2, Math.max(0.8, Number(localStorage.getItem('ab.rate')) || 1)),
+    vol: Math.min(100, Math.max(0, Number(localStorage.getItem('ab.volume') ?? 100))),
     sleep: null, audio: null, ctx: null, analyser: null, graphFailed: false, lastSave: 0, lastChapter: -1, lastPosState: 0,
     listeners: new Set(),
     // Playing on a network speaker (Sonos, DLNA): this page is only the remote control, the server follows the speaker.
@@ -522,6 +523,7 @@
       a.preload = 'auto';
       a.setAttribute('x-webkit-airplay', 'allow');
       this.audio = a;
+      this.applyVol();
       a.addEventListener('play', () => { this.playing = true; this.emit(); });
       a.addEventListener('pause', () => { this.playing = false; this.save(); this.emit(); });
       a.addEventListener('waiting', () => { this.buffering = true; this.emit(); });
@@ -636,7 +638,7 @@
       if (!this.loaded) { this.load(this.idlePos || 0, true); return; }
       this.setupGraph();
       if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-      clearInterval(this.fadeTimer); a.volume = 1;
+      clearInterval(this.fadeTimer); this.applyVol();
       a.playbackRate = this.rate;
       const pr = a.play();
       if (pr) pr.catch((err) => { if (err.name === 'NotAllowedError') toast('Zum Abspielen bitte nochmal tippen'); });
@@ -681,7 +683,7 @@
     },
     setSleep(v) {
       clearInterval(this.fadeTimer);
-      if (this.audio) this.audio.volume = 1;
+      this.applyVol();
       if (v == null) { this.sleep = null; toast('Schlaf-Timer aus'); }
       else if (v === 'chapter') { this.sleep = { mode: 'chapter', chapter: this.chapterIdx() }; toast('Stoppt am Ende des Kapitels'); }
       else { this.sleep = { mode: 'time', until: Date.now() + v * 60000 }; toast(`Schlaf-Timer: ${v} Min.`); }
@@ -694,8 +696,8 @@
       clearInterval(this.fadeTimer);
       this.fadeTimer = setInterval(() => {
         v -= 0.05;
-        if (v <= 0) { clearInterval(this.fadeTimer); this.pause(); a.volume = 1; toast('Gute Nacht. Der Schlaf-Timer hat pausiert.'); return; }
-        a.volume = Math.max(0, v);
+        if (v <= 0) { clearInterval(this.fadeTimer); this.pause(); this.applyVol(); toast('Gute Nacht. Der Schlaf-Timer hat pausiert.'); return; }
+        this.applyVol(Math.max(0, v));
       }, 200);
     },
     tick() {
@@ -796,7 +798,19 @@
       this.endRemote();
       this.load(t, true);
     },
-    setVolume(v) { if (this.remote) this.rcmd('volume', { volume: v }, { volume: v }); },
+    // Volume 0–100: on a network speaker its own volume, here the one of this page (times the sleep fade f).
+    setVolume(v) {
+      v = Math.min(100, Math.max(0, Math.round(v)));
+      if (this.remote) { this.rcmd('volume', { volume: v }, { volume: v }); return; }
+      this.vol = v;
+      localStorage.setItem('ab.volume', String(v));
+      this.applyVol();
+      this.emit();
+    },
+    applyVol(f = 1) { if (this.audio) this.audio.volume = (this.vol / 100) * f; },
+    get volume() { return this.remote ? (this.remote.volume ?? 30) : this.vol; },
+    // iPhone/iPad ignore a page's volume: there only the hardware buttons work.
+    get canVolume() { return !!this.remote || !/iPad|iPhone|iPod/.test(navigator.userAgent) && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); },
 
     // Lock screen / headphone buttons.
     media() {
@@ -928,6 +942,9 @@
       n.rateBtn = el('button', { class: 'ab-pill', 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); this.menu('rate'); } }, ico('gauge'), el('span'));
       n.sleepBtn = el('button', { class: 'ab-pill', 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); this.menu('sleep'); } }, ico('sleep'), el('span'));
       n.chapBtn = el('button', { class: 'ab-pill', onclick: () => this.togglePanel() }, ico('list'), el('span', {}, 'Kapitel'));
+      n.volBtn = el('button', { class: 'ab-pill', 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); this.menu('volume'); } }, ico('volume'), el('span'));
+      // Stop: ends the playback here or on the speaker and closes the player.
+      n.stopBtn = el('button', { class: 'ab-pill', title: 'Wiedergabe beenden', onclick: () => { this.closeNow(); player.stop(); } }, ico('stop'), el('span', {}, 'Beenden'));
       // Continue on a CINX TV: it plays on its own, this page stops.
       n.castBtn = el('button', { class: 'ab-pill', onclick: (e) => {
         e.stopPropagation();
@@ -971,7 +988,7 @@
             n.play,
             el('button', { class: 'ab-now-icon ab-skip', 'aria-label': '30 Sekunden vor', title: '30 Sekunden vor', onclick: () => player.skip(30) }, ico('fwd15'), el('span', {}, '30')),
             el('button', { class: 'ab-now-icon', 'aria-label': 'Nächstes Kapitel', title: 'Nächstes Kapitel', onclick: () => player.nextChapter() }, ico('skipForward'))),
-          el('div', { class: 'ab-now-extra' }, n.rateBtn, n.sleepBtn, n.chapBtn, n.spkBtn, n.castBtn, n.pop),
+          el('div', { class: 'ab-now-extra' }, n.rateBtn, n.sleepBtn, n.chapBtn, n.volBtn, n.spkBtn, n.castBtn, n.stopBtn, n.pop),
           n.total),
         n.panel);
       document.body.append(this.nowEl);
@@ -986,7 +1003,21 @@
       pop.textContent = '';
       const opt = (label, on, fn) => el('button', { class: `ab-pop-opt${on ? ' on' : ''}`, role: 'menuitemradio', 'aria-checked': on ? 'true' : 'false', onclick: () => { fn(); show(pop, false); } }, on ? ico('check') : el('i', { class: 'ab-pop-gap' }), label);
       if (kind === 'speaker') this.speakerMenu(pop, opt);
-      else if (kind === 'rate') {
+      else if (kind === 'volume') {
+        pop.append(el('div', { class: 'ab-pop-h' }, player.remote ? `Lautstärke · ${player.remote.name}` : 'Lautstärke'));
+        if (!player.canVolume) pop.append(el('div', { class: 'ab-pop-note' }, 'Auf iPhone und iPad regelst du die Lautstärke mit den Tasten am Gerät.'));
+        else {
+          const val = el('b', { class: 'ab-vol-val' }, String(player.volume));
+          const vol = el('input', { type: 'range', min: 0, max: 100, step: player.remote ? 2 : 1, value: player.volume, class: 'ab-vol', 'aria-label': 'Lautstärke' });
+          vol.addEventListener('click', (e) => e.stopPropagation());
+          vol.addEventListener('input', () => { val.textContent = vol.value; if (!player.remote) player.setVolume(Number(vol.value)); });
+          vol.addEventListener('change', () => player.setVolume(Number(vol.value)));
+          const step = (d) => (e) => { e.stopPropagation(); const v = Math.min(100, Math.max(0, Number(vol.value) + d)); vol.value = String(v); val.textContent = String(v); player.setVolume(v); };
+          pop.append(el('div', { class: 'ab-pop-vol' },
+            el('button', { class: 'ab-vol-step', 'aria-label': 'Leiser', onclick: step(-5) }, ico('volumeOff')), vol,
+            el('button', { class: 'ab-vol-step', 'aria-label': 'Lauter', onclick: step(5) }, ico('volume')), val));
+        }
+      } else if (kind === 'rate') {
         pop.append(el('div', { class: 'ab-pop-h' }, 'Geschwindigkeit'));
         [0.8, 0.9, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2].forEach((r) => pop.append(opt(fmtRate(r), Math.abs(player.rate - r) < 0.001, () => player.setRate(r))));
       } else {
@@ -996,7 +1027,7 @@
         [15, 30, 45, 60].forEach((m) => pop.append(opt(`${m} Minuten`, false, () => player.setSleep(m))));
         pop.append(opt('Ende des Kapitels', s?.mode === 'chapter', () => player.setSleep('chapter')));
       }
-      pop.classList.toggle('right', kind === 'sleep' || kind === 'speaker');
+      pop.classList.toggle('right', kind === 'sleep' || kind === 'speaker' || kind === 'volume');
       show(pop, true);
     },
 
@@ -1015,10 +1046,10 @@
           pop.append(opt(`${sp.name}${busy}`, on, () => { if (!on) player.toSpeaker(sp); }));
         } else pop.append(el('div', { class: 'ab-pop-note' }, 'Suche Lautsprecher …'));
         if (list && !list.length) pop.append(el('div', { class: 'ab-pop-note' }, 'Keine Netzwerk-Lautsprecher gefunden. Bluetooth verbindest du am Gerät selbst.'));
-        if (player.remote) {
-          const vol = el('input', { type: 'range', min: 0, max: 100, value: player.remote.volume ?? 30, class: 'ab-vol', 'aria-label': 'Lautstärke' });
+        if (player.canVolume) {
+          const vol = el('input', { type: 'range', min: 0, max: 100, value: player.volume, class: 'ab-vol', 'aria-label': 'Lautstärke' });
           vol.addEventListener('click', (e) => e.stopPropagation());
-          vol.addEventListener('change', () => player.setVolume(Number(vol.value)));
+          vol.addEventListener(player.remote ? 'change' : 'input', () => player.setVolume(Number(vol.value)));
           pop.append(el('div', { class: 'ab-pop-vol' }, ico('volume'), vol));
         }
         if (list && !scanning) pop.append(el('button', { class: 'ab-pop-opt ab-pop-small', onclick: (e) => { e.stopPropagation(); this.speakerMenu(pop, opt, true); } }, el('i', { class: 'ab-pop-gap' }), 'Neu suchen'));
@@ -1128,6 +1159,8 @@
       this.setPlayIcon(n.play, player.playing, player.buffering && player.playing);
       n.rateBtn.lastChild.textContent = fmtRate(player.rate);
       n.spkBtn.lastChild.textContent = player.remote ? player.remote.name : 'Lautsprecher';
+      n.volBtn.lastChild.textContent = player.canVolume ? `${player.volume} %` : 'Lautstärke';
+      n.volBtn.firstChild.replaceWith(ico(player.canVolume && !player.volume ? 'volumeOff' : 'volume'));
       n.spkBtn.classList.toggle('on', !!player.remote);
       const sl = player.sleepLeft();
       n.sleepBtn.lastChild.textContent = player.sleep ? (sl != null ? fmtClock(sl) : 'Kapitelende') : 'Schlaf-Timer';

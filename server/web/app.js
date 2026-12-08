@@ -1015,6 +1015,10 @@ async function play(item, opts = {}) {
   const audioSel = el('select', { class: 'hidden', 'aria-label': 'Tonspur', 'data-icon': 'volume' });
   const subSel = el('select', { class: 'hidden', 'aria-label': 'Untertitel', 'data-icon': 'subtitles' });
   const modeLabel = el('span', { class: 'mode' });
+  // Volume (remembered). iPhone/iPad only allow the hardware buttons, so there it is just mute.
+  const muteBtn = el('button', { class: 'iconbtn', 'aria-label': 'Ton aus', title: 'Ton aus/an (M)' }, icon('volume'));
+  const volSlider = el('input', { class: 'vol', type: 'range', min: 0, max: 100, step: 5, 'aria-label': 'Lautstärke', title: 'Lautstärke (↑/↓)' });
+  const volBox = el('div', { class: 'volbox' }, muteBtn, IOS ? null : volSlider);
   const ui = el('div', { class: 'ui' },
     el('div', { class: 'top' },
       el('button', { class: 'iconbtn', onclick: () => closePlayer(), 'aria-label': 'Zurück' }, '←'),
@@ -1033,7 +1037,7 @@ async function play(item, opts = {}) {
         playBtn,
         el('button', { class: 'iconbtn', onclick: () => P.seekTo(P.pos() - 10), 'aria-label': '10 Sekunden zurück' }, icon('back15')),
         el('button', { class: 'iconbtn', onclick: () => P.seekTo(P.pos() + 10), 'aria-label': '10 Sekunden vor' }, icon('fwd15')),
-        time, audioSel, subSel,
+        time, volBox, audioSel, subSel,
         el('button', { class: 'iconbtn', onclick: () => toggleFullscreen(root, video), 'aria-label': 'Vollbild' }, icon('monitor')))));
   root.append(video, spinner, ui);
 
@@ -1062,10 +1066,16 @@ async function play(item, opts = {}) {
       video.play().catch(() => {});
       return;
     }
-    me.base = Math.max(0, Math.floor(t));
-    video.src = `/webstream/${kindPath}/${item.id}?t=${me.base}&audio=${me.audio}`;
-    me.setSubs();
-    video.play().catch(() => {});
+    // A passed-through picture starts at the keyframe before t: ask where, so clock and subtitles match it.
+    const want = Math.max(0, Math.floor(t));
+    const n = (me.loads = (me.loads || 0) + 1);
+    api(`/webstream/${kindPath}/${item.id}/start?t=${want}`).then((r) => r.t, () => want).then((start) => {
+      if (P !== me || n !== me.loads) return;
+      me.base = Number.isFinite(start) ? start : want;
+      video.src = `/webstream/${kindPath}/${item.id}?t=${me.base}&audio=${me.audio}`;
+      me.setSubs();
+      video.play().catch(() => {});
+    });
   };
   me.seekTo = (t) => me.load(Math.min(Math.max(0, t), Math.max(0, me.duration - 2)));
   me.save = (force) => {
@@ -1123,6 +1133,32 @@ async function play(item, opts = {}) {
     if (!me.direct && !me.hls && me.duration && pos >= me.duration - 0.5) video.dispatchEvent(new Event('ended'));
   });
   video.addEventListener('ended', () => { if (P === me && !me.ended) { me.ended = true; finished(); } });
+
+  me.showVol = () => {
+    const v = video.muted ? 0 : Math.round(video.volume * 100);
+    volSlider.value = String(v);
+    volSlider.style.setProperty('--v', `${v}%`);
+    muteBtn.replaceChildren(icon(v ? 'volume' : 'volumeOff'));
+    muteBtn.setAttribute('aria-label', v ? 'Ton aus' : 'Ton an');
+  };
+  me.setVolume = (v) => {
+    v = Math.min(100, Math.max(0, Math.round(v)));
+    video.volume = v / 100;
+    video.muted = v === 0;
+    if (v) localStorage.setItem('cinx.volume', String(v));
+    localStorage.setItem('cinx.muted', video.muted ? '1' : '');
+    me.showVol();
+  };
+  me.toggleMute = () => {
+    if (video.muted || video.volume === 0) me.setVolume(Number(localStorage.getItem('cinx.volume')) || 100);
+    else { video.muted = true; localStorage.setItem('cinx.muted', '1'); me.showVol(); }
+  };
+  video.volume = Math.min(1, (Number(localStorage.getItem('cinx.volume')) || 100) / 100);
+  video.muted = localStorage.getItem('cinx.muted') === '1';
+  me.showVol();
+  video.addEventListener('volumechange', () => { if (P === me) me.showVol(); });
+  muteBtn.addEventListener('click', () => me.toggleMute());
+  volSlider.addEventListener('input', () => me.setVolume(Number(volSlider.value)));
 
   playBtn.addEventListener('click', () => (video.paused ? video.play() : video.pause()));
   seek.addEventListener('input', () => { seek.dragging = true; time.textContent = `${fmtTime((seek.value / 1000) * me.duration)} / ${fmtTime(me.duration)}`; });
@@ -1207,6 +1243,9 @@ document.addEventListener('keydown', (e) => {
     if (e.key === ' ' || e.key === 'k') { e.preventDefault(); P.video.paused ? P.video.play() : P.video.pause(); }
     else if (e.key === 'ArrowLeft') P.seekTo(P.pos() - 10);
     else if (e.key === 'ArrowRight') P.seekTo(P.pos() + 10);
+    else if (e.key === 'ArrowUp' && P.setVolume) { e.preventDefault(); P.setVolume((P.video.muted ? 0 : P.video.volume * 100) + 10); }
+    else if (e.key === 'ArrowDown' && P.setVolume) { e.preventDefault(); P.setVolume((P.video.muted ? 0 : P.video.volume * 100) - 10); }
+    else if (e.key === 'm' && P.toggleMute) P.toggleMute();
     else if (e.key === 'f') ($('player').requestFullscreen?.());
     else return;
     P.wake();
