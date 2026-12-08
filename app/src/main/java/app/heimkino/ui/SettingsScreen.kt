@@ -1,5 +1,17 @@
 package app.heimkino.ui
 
+import androidx.compose.foundation.layout.size
+
+import androidx.compose.runtime.LaunchedEffect
+
+import androidx.compose.material3.CircularProgressIndicator
+
+import androidx.compose.ui.platform.LocalContext
+
+import app.heimkino.data.FoundServer
+
+import app.heimkino.data.Discovery
+
 import app.heimkino.data.Reach
 
 import androidx.activity.compose.BackHandler
@@ -220,6 +232,19 @@ private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // "Server suchen": a new server starts with a search of the home network, so nobody has to type the address.
+    val ctx = LocalContext.current
+    var found by remember { mutableStateOf<List<FoundServer>?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    fun search() {
+        if (searching) return
+        scope.launch {
+            searching = true
+            found = runCatching { Discovery.scan(ctx) }.getOrDefault(emptyList())
+            searching = false
+        }
+    }
+    LaunchedEffect(Unit) { if (isNew) search() }
 
     fun save() {
         if (busy) return
@@ -288,6 +313,52 @@ private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
             IconButton(onClick = onCancel, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück") }
             Text(if (isNew) "Server hinzufügen" else "Server bearbeiten", style = MaterialTheme.typography.headlineSmall)
+        }
+        SettingsCard(
+            "Im Heimnetz gefunden",
+            if (searching) "Suche CINX-Server im WLAN …" else "Tippe auf einen Server, dann fehlt nur noch der Kopplungscode.",
+        ) {
+            val list = found.orEmpty()
+            if (searching) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = HK.Accent, strokeWidth = 2.dp)
+                    Text("Das dauert ein paar Sekunden.", style = MaterialTheme.typography.bodyMedium, color = HK.Muted)
+                }
+            } else if (found != null && list.isEmpty()) {
+                Text(
+                    "Kein Server gefunden. Ist das Gerät im selben WLAN wie der Server? Sonst die Adresse unten eintippen.",
+                    style = MaterialTheme.typography.bodyMedium, color = HK.Muted,
+                )
+            }
+            list.forEach { f ->
+                val chosen = normalizeServerUrl(url) == f.url
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .focusRing(RoundedCornerShape(10.dp), zoom = 1.02f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (chosen) HK.Accent.copy(alpha = 0.12f) else HK.Surface2)
+                        .border(1.dp, if (chosen) HK.Accent.copy(alpha = 0.6f) else HK.Line, RoundedCornerShape(10.dp))
+                        .clickable {
+                            url = f.url
+                            if (alt.isBlank() && f.tailscale != null) alt = f.tailscale
+                            status = true to "Adresse übernommen. Jetzt den Kopplungscode eingeben."
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(if (chosen) Icons.Rounded.CheckCircle else Icons.Rounded.Dns, null, tint = if (chosen) HK.Accent else HK.Muted)
+                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                        Text("CINX · ${f.ip}", style = MaterialTheme.typography.titleMedium)
+                        val sub = listOfNotNull(
+                            f.version.takeIf { it.isNotBlank() }?.let { "Version $it" },
+                            f.tailscale?.let { "Tailscale: ${hostOf(it)}" },
+                        ).joinToString(" · ")
+                        if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = HK.Muted)
+                    }
+                }
+            }
+            if (!searching) SecondaryButton(if (found == null) "Server suchen" else "Neu suchen", null, Modifier.fillMaxWidth()) { search() }
         }
         SettingsCard(
             "CINX-Server",
