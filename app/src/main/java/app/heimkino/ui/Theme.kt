@@ -57,7 +57,7 @@ private val typography = Typography(
 )
 
 @Composable
-fun HeimkinoTheme(light: Boolean, content: @Composable () -> Unit) {
+fun CinxTheme(light: Boolean, content: @Composable () -> Unit) {
     if (HK.light != light) HK.light = light
     val colors = if (light) {
         lightColorScheme(

@@ -41,7 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import java.util.UUID
 
-class HeimkinoApp : Application(), SingletonImageLoader.Factory {
+class CinxApp : Application(), SingletonImageLoader.Factory {
     lateinit var container: AppContainer
         private set
 

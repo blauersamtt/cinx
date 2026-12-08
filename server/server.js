@@ -16,7 +16,7 @@ const { spawn, execFile } = require('child_process');
 const os = require('os');
 
 const VERSION = '0.6.4';
-const env = (k, d = '') => (process.env[k] ?? d).trim();
+const env = (k, d = '') => (process.env[k] ?? (k === 'CINX_TOKEN' ? process.env.HEIMKINO_TOKEN : undefined) ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
 const LOG = [];
@@ -48,7 +48,7 @@ const SEG = 6; // seconds per HLS segment
 // Environment variables still work; a variable that is set always wins and is shown as locked.
 
 const ENV_KEYS = {
-  token: 'HEIMKINO_TOKEN', radarrUrl: 'RADARR_URL', radarrKey: 'RADARR_KEY', sonarrUrl: 'SONARR_URL',
+  token: 'CINX_TOKEN', radarrUrl: 'RADARR_URL', radarrKey: 'RADARR_KEY', sonarrUrl: 'SONARR_URL',
   sonarrKey: 'SONARR_KEY', sabUrl: 'SAB_URL', sabKey: 'SAB_KEY', tmdbKey: 'TMDB_KEY', pathMap: 'PATH_MAP', hwaccel: 'HWACCEL', maxHeight: 'MAX_HEIGHT',
   absUrl: 'ABS_URL', absKey: 'ABS_KEY', rmabUrl: 'RMAB_URL', rmabKey: 'RMAB_KEY', prowlarrUrl: 'PROWLARR_URL', prowlarrKey: 'PROWLARR_KEY',
 };
@@ -152,7 +152,7 @@ const safeEqual = (a, b) => {
 
 // ---------------------------------------------------------------- auth
 // App: "Authorization: Bearer <token>". Browser: signed cookie (role admin or user).
-// Cookie requests that change something must send "X-Heimkino: 1" (blocks cross-site forms).
+// Cookie requests that change something must send "X-CINX: 1" (blocks cross-site forms; the old "X-Heimkino: 1" still works).
 
 const COOKIE = 'hk_session';
 const sign = (v) => crypto.createHmac('sha256', S.secret).update(v).digest('hex');
@@ -211,7 +211,7 @@ function who(req) {
     }
   } else {
     const c = cookieRole(req);
-    if (c && !['GET', 'HEAD'].includes(req.method) && req.headers['x-heimkino'] !== '1') return null;
+    if (c && !['GET', 'HEAD'].includes(req.method) && req.headers['x-cinx'] !== '1' && req.headers['x-heimkino'] !== '1') return null;
     if (c === 'admin') r = { role: 'admin', device: ADMIN_DEVICE };
     else if (c === 'user' && !S.legacyWebOff) r = { role: 'user', device: LEGACY_WEB };
     else if (c && c.startsWith('d-')) {
@@ -1805,7 +1805,7 @@ function proxy(req, res, base, rest, { query = {}, headers: extra = {} } = {}) {
   const target = new URL(base + rest);
   for (const [k, v] of Object.entries(query)) target.searchParams.set(k, v);
   const headers = { ...req.headers, ...extra };
-  for (const h of ['host', 'authorization', 'connection', 'accept-encoding', 'cookie', 'x-heimkino', 'origin', 'referer']) delete headers[h];
+  for (const h of ['host', 'authorization', 'connection', 'accept-encoding', 'cookie', 'x-cinx', 'x-heimkino', 'origin', 'referer']) delete headers[h];
   const mod = target.protocol === 'https:' ? https : http;
   const up = mod.request(target, { method: req.method, headers, timeout: 30000 }, (r) => {
     const h = { ...r.headers };
@@ -2045,7 +2045,7 @@ async function admin(req, res, p) {
   if (p === '/admin/api/devices' && req.method === 'GET') return send(res, 200, devicesView());
   if ((am = /^\/admin\/api\/devices\/([a-z0-9-]+)$/.exec(p))) {
     if (am[1] === 'legacy-app' && req.method === 'DELETE') {
-      if (LOCKED.has('token')) throw new HttpError(409, 'Token ist per HEIMKINO_TOKEN festgelegt');
+      if (LOCKED.has('token')) throw new HttpError(409, 'Token ist per CINX_TOKEN festgelegt');
       S.token = crypto.randomBytes(24).toString('hex'); saveSettings();
       log('Altes gemeinsames App-Token gesperrt');
       return send(res, 200, devicesView());
@@ -2071,7 +2071,7 @@ async function admin(req, res, p) {
   }
   if (p === '/admin/api/token' && req.method === 'GET') return send(res, 200, { token: S.token });
   if (p === '/admin/api/token/renew' && req.method === 'POST') {
-    if (LOCKED.has('token')) throw new HttpError(409, 'Token ist per HEIMKINO_TOKEN festgelegt');
+    if (LOCKED.has('token')) throw new HttpError(409, 'Token ist per CINX_TOKEN festgelegt');
     S.token = crypto.randomBytes(24).toString('hex');
     S.secret = crypto.randomBytes(32).toString('hex'); // also signs out every browser
     saveSettings();

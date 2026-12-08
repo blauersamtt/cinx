@@ -16,13 +16,13 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <application
-        android:name=".HeimkinoApp"
+        android:name=".CinxApp"
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
         android:icon="@mipmap/ic_launcher"
         android:label="CINX"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:theme="@style/Theme.Heimkino">
+        android:theme="@style/Theme.Cinx">
 
         <activity
             android:name=".MainActivity"

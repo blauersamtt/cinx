@@ -7,7 +7,7 @@ const show = (id, on = true) => $(id).classList.toggle('hidden', !on);
 async function api(path, { method = 'GET', body } = {}) {
   const r = await fetch(path, {
     method, credentials: 'same-origin',
-    headers: { 'X-Heimkino': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { 'X-CINX': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await r.json().catch(() => ({}));

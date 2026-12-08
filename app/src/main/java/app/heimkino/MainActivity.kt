@@ -14,8 +14,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import app.heimkino.ui.HeimkinoNav
-import app.heimkino.ui.HeimkinoTheme
+import app.heimkino.ui.CinxNav
+import app.heimkino.ui.CinxTheme
 import app.heimkino.ui.TvScaled
 
 class MainActivity : ComponentActivity() {
@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         applyBars(light = false)
         askForLocalNetwork()
-        val container = (application as HeimkinoApp).container
+        val container = (application as CinxApp).container
         setContent {
             val state by container.state.collectAsState()
             val systemDark = isSystemInDarkTheme()
@@ -33,9 +33,9 @@ class MainActivity : ComponentActivity() {
                 else -> !systemDark
             }
             LaunchedEffect(light) { applyBars(light) }
-            HeimkinoTheme(light) {
+            CinxTheme(light) {
                 CompositionLocalProvider(LocalApp provides container) {
-                    TvScaled(container.isTv, state?.tvScale ?: 0f) { HeimkinoNav() }
+                    TvScaled(container.isTv, state?.tvScale ?: 0f) { CinxNav() }
                 }
             }
         }
@@ -43,11 +43,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        (application as HeimkinoApp).container.foreground.value = true
+        (application as CinxApp).container.foreground.value = true
     }
 
     override fun onStop() {
-        (application as HeimkinoApp).container.foreground.value = false
+        (application as CinxApp).container.foreground.value = false
         super.onStop()
     }
 

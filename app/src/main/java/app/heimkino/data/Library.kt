@@ -336,7 +336,7 @@ fun ageLabel(cert: String?): String? =
 
 /**
  * The library is what Radarr and Sonarr already know: every movie and episode with a file on the NAS.
- * Everything goes through the own Heimkino server; posters come from Radarr/Sonarr's local artwork cache.
+ * Everything goes through the own CINX server; posters come from Radarr/Sonarr's local artwork cache.
  */
 class Library(private val cfg: ServerConfig) {
     private val b = cfg.base

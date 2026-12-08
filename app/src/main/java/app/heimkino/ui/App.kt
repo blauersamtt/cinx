@@ -116,7 +116,7 @@ private val tabs = listOf(
 )
 
 @Composable
-fun HeimkinoNav() {
+fun CinxNav() {
     val nav = rememberNavController()
     val cfg = rememberConfig()
     val app = LocalApp.current

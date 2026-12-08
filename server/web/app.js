@@ -27,7 +27,7 @@ const pic = (url) => (url && url.startsWith('https://') ? remote(url) : url);
 async function api(path, { method = 'GET', body } = {}) {
   const r = await fetch(path, {
     method, credentials: 'same-origin',
-    headers: { 'X-Heimkino': '1', Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { 'X-CINX': '1', Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (r.status === 401) { showLogin(); throw new Error('Nicht angemeldet'); }
@@ -1040,7 +1040,7 @@ async function play(item, opts = {}) {
   const me = { item, video, base: 0, direct: false, hls: null, duration: 0, audio: 0, sub: opts.sub || null, lastSave: 0, ended: false };
   P = me;
   me.pos = () => (me.direct || me.hls ? video.currentTime : me.base + video.currentTime);
-  me.dropHls = () => { if (me.hls) fetch(`/hls/${me.hls.id}`, { method: 'DELETE', headers: { 'X-Heimkino': '1' } }).catch(() => {}); me.hls = null; };
+  me.dropHls = () => { if (me.hls) fetch(`/hls/${me.hls.id}`, { method: 'DELETE', headers: { 'X-CINX': '1' } }).catch(() => {}); me.hls = null; };
   me.setSubs = () => {
     video.querySelectorAll('track').forEach((t) => t.remove());
     if (!me.sub) return;

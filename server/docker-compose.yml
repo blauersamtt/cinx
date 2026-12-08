@@ -1,12 +1,12 @@
-# CINX-Server (interne Namen wie "heimkino" bleiben, damit bestehende Installationen weiterlaufen)
+# CINX-Server
 # Start:   docker compose up -d
 # Danach:  im Browser http://SERVER-IP:8787/admin öffnen. Dort Passwort festlegen und Radarr/Sonarr/SABnzbd eintragen.
 #          Mehr ist nicht nötig: Medienordner und Grafikchip erkennt der Server selbst.
 services:
-  heimkino:
-    image: ghcr.io/blauersamtt/heimkino-server:latest
+  cinx:
+    image: ghcr.io/blauersamtt/cinx-server:latest
     build: .          # baut lokal, falls das Image (noch) nicht veröffentlicht ist
-    container_name: heimkino
+    container_name: cinx
     restart: unless-stopped
     ports:
       - "8787:8787"
@@ -14,7 +14,7 @@ services:
       PUID: "99"      # Unraid: nobody   (Synology/andere: eigene User-ID, z.B. 1000)
       PGID: "100"     # Unraid: users
     volumes:
-      # Einstellungen und Vorschaubilder
+      # Einstellungen und Vorschaubilder (der Ordner heisst noch "heimkino", damit bestehende Installationen ihre Daten behalten)
       - /mnt/user/appdata/heimkino:/config
       # Medien, nur lesend. Der Server findet die Ordner von Radarr/Sonarr darin selbst.
       - /mnt/user:/media:ro

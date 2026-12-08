@@ -44,11 +44,11 @@ data class RequestItem(
 /**
  * Requests without Seerr: search and add go straight to Radarr (movies) and Sonarr (series).
  * Their lookup endpoints proxy the metadata, so no extra TMDB account is needed. Posters of search
- * results are fetched by the Heimkino server, so the phone never contacts TMDB/TVDB itself.
+ * results are fetched by the CINX server, so the phone never contacts TMDB/TVDB itself.
  */
 class Arr(private val cfg: ServerConfig) {
 
-    // Goes through the own Heimkino server, which adds the Radarr/Sonarr API key on the NAS.
+    // Goes through the own CINX server, which adds the Radarr/Sonarr API key on the NAS.
     private fun app(k: ArrKind) = if (k == ArrKind.Movie) "radarr" else "sonarr"
     private fun base(k: ArrKind) = "${cfg.base}/${app(k)}/api/v3"
     @Suppress("UNUSED_PARAMETER")
