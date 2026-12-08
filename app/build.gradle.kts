@@ -14,8 +14,8 @@ android {
         applicationId = "app.heimkino"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "0.4.1"
+        versionCode = 8
+        versionName = "0.5.0"
     }
 
     buildTypes {
@@ -56,6 +56,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.9.4")
     implementation("androidx.media3:media3-exoplayer-hls:1.9.4")
     implementation("androidx.media3:media3-ui:1.9.4")
+    implementation("androidx.media3:media3-session:1.9.4")
     // FFmpeg audio decoders (DTS, TrueHD, AC-3, ...), built by the Jellyfin project as a plain library. No network use.
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
 

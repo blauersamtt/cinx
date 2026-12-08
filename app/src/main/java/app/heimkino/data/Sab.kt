@@ -68,4 +68,6 @@ class Sab(private val cfg: ServerConfig) {
     suspend fun resumeAll() { call(url("resume")) }
     suspend fun pause(id: String) { call(url("queue", "&name=pause&value=${id.enc()}")) }
     suspend fun resume(id: String) { call(url("queue", "&name=resume&value=${id.enc()}")) }
+    /** Cancels a download and throws away what was loaded so far. */
+    suspend fun delete(id: String) { call(url("queue", "&name=delete&value=${id.enc()}&del_files=1")) }
 }

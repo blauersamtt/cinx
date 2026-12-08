@@ -1362,6 +1362,11 @@ async function resolveRequest(r) {
   return { ...r, ...requestItem('series', list[0]), poster: r.poster, backdrop: r.backdrop };
 }
 
+// Titles from Entdecken, search, Merkliste and the request log get a full page like library titles.
+const titleCache = new Map();
+const titleHref = (r) => (r.kind === 'movie' ? (r.tmdbId ? `#/titel/movie/${r.tmdbId}` : '')
+  : r.tmdbId ? `#/titel/tv/${r.tmdbId}` : r.tvdbId ? `#/titel/tvdb/${r.tvdbId}` : '');
+
 async function openRequest(r) {
   const idx = await libraryIndex();
   const st = libStatus(idx, r.kind, r);
@@ -1369,7 +1374,92 @@ async function openRequest(r) {
     const inLib = (r.kind === 'movie' ? state.movies : state.series).find((x) => x.id === st.hit.id);
     if (inLib) { location.hash = href(inLib); return; }
   }
-  requestSheet(r, st);
+  const h = titleHref(r);
+  if (!h) { requestSheet(r, st); return; }
+  titleCache.set(h, r);
+  location.hash = h;
+}
+
+function requestButton(r, known, status) {
+  const btn = el('button', { class: 'btn primary', disabled: !!known },
+    known === 'da' ? lbl('check', 'In deiner Bibliothek') : known === 'angefragt' ? lbl('clock', 'Bereits angefragt') : lbl('plus', 'Anfragen'));
+  btn.addEventListener('click', async () => {
+    btn.disabled = true; btn.textContent = 'Wird angefragt …';
+    try {
+      const full = await resolveRequest(r);
+      const idx = await libraryIndex();
+      if (libStatus(idx, full.kind, full).state) { btn.replaceChildren(...lbl('clock', 'Bereits angefragt')); return; }
+      await addRequest(full);
+      api('/api/requests', { method: 'POST', body: { kind: full.kind, title: full.title, year: full.year, tmdbId: full.tmdbId, tvdbId: full.tvdbId, poster: r.poster || full.poster } }).catch(() => {});
+      libraryIndex(true);
+      btn.replaceChildren(...lbl('check', 'Angefragt'));
+      status.className = 'status good';
+      status.textContent = state.info.sab ? 'Läuft. Sobald der Download startet, siehst du ihn unter Downloads.' : 'Läuft. Sobald es da ist, erscheint es in deiner Bibliothek.';
+    } catch (err) { btn.disabled = false; btn.replaceChildren(...lbl('plus', 'Anfragen')); status.className = 'status bad'; status.textContent = err.message; }
+  });
+  return btn;
+}
+
+async function renderTitle(kind, id) {
+  await loadLibrary();
+  const h = `#/titel/${kind}/${id}`;
+  const seed = titleCache.get(h) || (kind === 'movie' ? { kind: 'movie', tmdbId: id } : kind === 'tv' ? { kind: 'series', tmdbId: id } : { kind: 'series', tvdbId: id });
+  const v = view();
+  if (!seed.title) { v.textContent = ''; v.append(el('div', { class: 'page' }, el('div', { class: 'empty' }, 'Lädt …'))); }
+  const [r, idx] = await Promise.all([resolveRequest(seed), libraryIndex()]);
+  if (location.hash.split('?')[0] !== h) return;
+  const st = libStatus(idx, r.kind, r);
+  if (st.state === 'da') {
+    const inLib = (r.kind === 'movie' ? state.movies : state.series).find((x) => x.id === st.hit.id);
+    if (inLib) { location.replace(href(inLib)); return; }
+  }
+  const o = r.raw || {};
+  const poster = seed.poster || r.poster;
+  const backdrop = seed.backdrop || r.backdrop;
+  const { root, info } = detailShell({ key: '' }, { poster, backdrop });
+  const known = st.state || (r.added ? (r.available ? 'da' : 'angefragt') : '');
+  const status = el('div', { class: 'status' });
+  const actions = el('div', { class: 'actions' }, requestButton(r, known, status), known === 'da' ? null : watchButton(r));
+  const seasons = (o.seasons || []).filter((x) => x.seasonNumber > 0).length;
+  const released = o.digitalRelease || o.physicalRelease || o.inCinemas || o.firstAired;
+  put(info,
+    el('div', { class: 'dkicker' }, el('span', { class: `kindtag static ${r.kind}` }, r.kind === 'movie' ? 'FILM' : 'SERIE'),
+      known === 'angefragt' ? el('span', { class: 'chip' }, 'Angefragt, noch nicht da') : el('span', { class: 'muted small' }, 'Nicht in deiner Bibliothek')),
+    el('h1', {}, r.title),
+    o.originalTitle && o.originalTitle !== o.title ? el('div', { class: 'dsub' }, o.originalTitle) : null,
+    el('div', { class: 'meta big' },
+      r.year ? el('span', {}, String(r.year)) : null,
+      o.certification ? el('span', { class: 'age' }, age(o.certification)) : null,
+      r.runtime ? el('span', {}, fmtMin(r.runtime)) : null,
+      seasons ? el('span', {}, seasons === 1 ? '1 Staffel' : `${seasons} Staffeln`) : null),
+    scoreRow(scores(o.ratings)),
+    actions, status,
+    overviewBlock(r.overview || seed.overview || 'Keine Beschreibung vorhanden.'),
+    facts([['Genre', r.genres?.join(', ')], [r.kind === 'movie' ? 'Studio' : 'Sender', r.network],
+      ['Erscheint', released && new Date(released) > new Date() ? fmtDate(released) : ''],
+      ['Erschienen', released && new Date(released) <= new Date() ? fmtDate(released) : ''],
+      ['Status', { ended: 'Beendet', continuing: 'Läuft noch', upcoming: 'Angekündigt', released: '', announced: 'Angekündigt', inCinemas: 'Im Kino' }[o.status] || '']]));
+  v.textContent = '';
+  v.append(root);
+  // Trailer: TMDB (if there is a key), else Radarr's YouTube id.
+  const tKind = r.kind === 'movie' ? 'movie' : 'tv';
+  const tId = r.tmdbId || `tvdb${r.tvdbId || 0}`;
+  const tKey = `tmdb-${tKind}/${tId}/0`;
+  if (!trailerCache.has(tKey)) {
+    trailerCache.set(tKey, (r.tmdbId ? api(`/trailer/tmdb/${tKind}/${r.tmdbId}`).then((x) => x.trailer).catch(() => null) : Promise.resolve(null))
+      .then((t) => t || (o.youTubeTrailerId ? { key: o.youTubeTrailerId, name: 'Trailer', lang: '' } : null)));
+  }
+  trailerHero(root, actions, `tmdb-${tKind}`, tId);
+  if (state.info.tmdb && r.tmdbId) {
+    const slot = el('div');
+    root.append(slot);
+    api(`/discover/similar/${tKind}/${r.tmdbId}`).then((d) => {
+      if (!slot.isConnected) return;
+      const list = d.results.filter((x) => (x.kind === 'movie' ? state.info.radarr : state.info.sonarr)).slice(0, 18);
+      const sec = list.length ? el('section', { class: 'dsec' }, el('h3', {}, 'Mehr wie dieses'), el('div', { class: 'scroller flush' }, list.map((x) => discoverTile(x, idx)))) : null;
+      if (sec) slot.replaceWith(sec); else slot.remove();
+    }).catch(() => slot.remove());
+  }
 }
 
 function requestSheet(r, st = { state: '' }) {
@@ -1499,7 +1589,39 @@ async function renderDownloads() {
       kind, title: m?.title || sr?.title, year: m?.year || sr?.year, poster: poster(m?.images || sr?.images),
       sub: ep ? `S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')}${ep.title ? ` · ${ep.title}` : ''}` : null,
       href: m?.id ? `#/film/${m.id}` : sr?.id ? `#/serie/${sr.id}` : null, arrState: r.trackedDownloadState, arrMsg: (r.statusMessages || []).flatMap((x) => x.messages || [])[0],
+      // Queue records (not history) can be removed through Radarr/Sonarr.
+      ...(r.trackedDownloadStatus !== undefined && r.id ? { queueIds: [...(media.get(String(r.downloadId).toLowerCase())?.queueIds || []), r.id], svc: kind === 'series' ? 'sonarr' : 'radarr' } : {}),
     });
+  };
+  /** Cancels a download: through Radarr/Sonarr when they know it (so they do not grab it again at once), else in SABnzbd. */
+  const cancel = async (nzo) => {
+    const m = media.get(String(nzo).toLowerCase());
+    if (m?.queueIds?.length) {
+      for (const id of new Set(m.queueIds)) {
+        await api(`/${m.svc}/api/v3/queue/${id}?removeFromClient=true&blocklist=false&skipRedownload=true`, { method: 'DELETE' });
+      }
+    } else {
+      await sab(`mode=queue&name=delete&value=${encodeURIComponent(nzo)}&del_files=1`);
+    }
+    mediaAt = 0;
+  };
+  /** Two-step button: the first click asks, the second within 4 s cancels. */
+  const cancelBtn = (nzo) => {
+    const b = el('button', { class: 'iconbtn round danger-soft', 'aria-label': 'Abbrechen', title: 'Download abbrechen' }, icon('x'));
+    let armed = null;
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      if (!armed) {
+        b.classList.add('armed'); b.replaceChildren(icon('x'), el('span', {}, 'Abbrechen?'));
+        armed = setTimeout(() => { armed = null; b.classList.remove('armed'); b.replaceChildren(icon('x')); }, 4000);
+        return;
+      }
+      clearTimeout(armed); armed = null;
+      b.disabled = true;
+      try { await cancel(nzo); toast('Download abgebrochen'); } catch (err) { toast(err.message); }
+      draw();
+    };
+    return b;
   };
   const loadMedia = async () => {
     if (Date.now() - mediaAt < 30_000) return;
@@ -1572,8 +1694,10 @@ async function renderDownloads() {
         return c.el(
           el('div', { class: 'dlside' },
             el('span', { class: `stchip ${p ? 'gone' : 'run'}` }, icon(stIco), stTxt),
-            el('button', { class: 'iconbtn round', 'aria-label': p ? 'Fortsetzen' : 'Pausieren', title: p ? 'Fortsetzen' : 'Pausieren',
-              onclick: async () => { await sab(`mode=queue&name=${p ? 'resume' : 'pause'}&value=${encodeURIComponent(s.nzo_id)}`); draw(); } }, icon(p ? 'play' : 'pause'))),
+            el('div', { class: 'dlbtns' },
+              el('button', { class: 'iconbtn round', 'aria-label': p ? 'Fortsetzen' : 'Pausieren', title: p ? 'Fortsetzen' : 'Pausieren',
+                onclick: async () => { await sab(`mode=queue&name=${p ? 'resume' : 'pause'}&value=${encodeURIComponent(s.nzo_id)}`); draw(); } }, icon(p ? 'play' : 'pause')),
+              cancelBtn(s.nzo_id))),
           el('div', { class: 'dlprog' },
             el('div', { class: 'prog' }, el('i', { style: { width: `${pct}%` } })),
             el('div', { class: 'muted small' }, `${pct} % · ${fmtBytes((s.mb - s.mbleft) * 1048576)} von ${fmtBytes(s.mb * 1048576)}${!p && s.timeleft ? ` · noch ${s.timeleft}` : ''}`)));
@@ -1630,7 +1754,7 @@ async function badge() {
 
 // ---------------------------------------------------------------- routing
 
-const NAV_OF = { film: 'filme', serie: 'serien', folge: 'serien', anfragen: 'entdecken', hoerbuch: 'hoerbuecher' };
+const NAV_OF = { film: 'filme', serie: 'serien', folge: 'serien', anfragen: 'entdecken', titel: 'entdecken', hoerbuch: 'hoerbuecher' };
 async function route() {
   if (P || whoIsWatching.open) return;
   closeModal();
@@ -1649,6 +1773,7 @@ async function route() {
     else if (section === 'film' && id) await renderMovie(id);
     else if (section === 'serie' && id) await renderSeries(id);
     else if (section === 'folge' && id) await renderEpisode(id);
+    else if (section === 'titel' && /^(movie|tv|tvdb)$/.test(arg) && Number(p.split('/')[2])) await renderTitle(arg, Number(p.split('/')[2]));
     else if (section === 'entdecken' || section === 'anfragen') await renderRequests(params);
     else if (section === 'downloads') await renderDownloads();
     else if (section === 'suche') await renderSearch(params.get('q') || '');

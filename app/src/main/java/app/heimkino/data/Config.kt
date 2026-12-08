@@ -33,11 +33,15 @@ data class ServerConfig(
     val radarr: Boolean = false,
     val sonarr: Boolean = false,
     val sab: Boolean = false,
+    val audiobooks: Boolean = false,
+    /** "", "rmab" or "prowlarr". */
+    val bookRequests: String = "",
 ) {
     val hasServer get() = serverUrl.isNotBlank() && token.isNotBlank()
     val hasRadarr get() = hasServer && radarr
     val hasSonarr get() = hasServer && sonarr
     val hasSab get() = hasServer && sab && canRequest
+    val hasBooks get() = hasServer && audiobooks
     val base get() = serverUrl.base()
     val auth: Map<String, String>
         get() = buildMap {
@@ -54,6 +58,10 @@ data class AppState(
     val activeId: String = "",
     /** "serverId|profileId" pairs that already got the old on-device watch progress. */
     val progressUploaded: List<String> = emptyList(),
+    /** "system", "dark" or "light". */
+    val theme: String = "system",
+    /** Playback speed for audiobooks. */
+    val bookSpeed: Float = 1f,
 ) {
     val active: ServerConfig? get() = servers.firstOrNull { it.id == activeId } ?: servers.firstOrNull()
 }

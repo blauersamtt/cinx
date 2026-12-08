@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -51,12 +53,17 @@ private object Routes {
     const val DETAIL = "detail/{id}"
     const val PLAYER = "player/{id}"
     const val PROFILES = "profiles"
+    const val BOOKS = "books"
+    const val BOOK = "book/{id}"
+    const val BOOK_LIST = "books/list?f={f}&t={t}"
+    const val NOW_PLAYING = "nowplaying"
 }
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
 private val tabs = listOf(
     Tab(Routes.HOME, "Start", Icons.Rounded.Home),
+    Tab(Routes.BOOKS, "Hörbücher", Icons.Rounded.Headphones),
     Tab(Routes.REQUESTS, "Anfragen", Icons.Rounded.LibraryAdd),
     Tab(Routes.DOWNLOADS, "Downloads", Icons.Rounded.Download),
 )
@@ -69,7 +76,14 @@ fun HeimkinoNav() {
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     // Profiles that may not request see neither Anfragen nor Downloads.
-    val visibleTabs = if (cfg.canRequest) tabs else tabs.take(1)
+    val visibleTabs = tabs.filter { t ->
+        when (t.route) {
+            Routes.BOOKS -> cfg.hasBooks
+            Routes.REQUESTS, Routes.DOWNLOADS -> cfg.canRequest
+            else -> true
+        }
+    }
+    val bookState by app.books.state.collectAsState()
     val showBar = visibleTabs.size > 1 && visibleTabs.any { it.route == route }
 
     // "Wer schaut?" whenever the server wants a profile (start, 428, switching servers).
@@ -100,6 +114,10 @@ fun HeimkinoNav() {
     Scaffold(
         containerColor = HK.Bg,
         bottomBar = {
+          Column {
+            if (bookState.book != null && route != Routes.NOW_PLAYING && route != Routes.PLAYER && route != null) {
+                MiniBookPlayer { nav.navigate(Routes.NOW_PLAYING) { launchSingleTop = true } }
+            }
             if (showBar) {
                 NavigationBar(containerColor = HK.Bg.copy(alpha = 0.97f), tonalElevation = 0.dp) {
                     visibleTabs.forEach { tab ->
@@ -133,9 +151,12 @@ fun HeimkinoNav() {
                     }
                 }
             }
+          }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
+        // Full-screen players draw behind the navigation bar themselves.
+        val fullScreen = route == Routes.NOW_PLAYING || route == Routes.PLAYER
+        Box(Modifier.fillMaxSize().padding(bottom = if (fullScreen) 0.dp else padding.calculateBottomPadding())) {
             NavHost(nav, startDestination = Routes.HOME) {
                 composable(Routes.HOME) {
                     HomeScreen(
@@ -161,11 +182,47 @@ fun HeimkinoNav() {
                     )
                 }
                 composable(Routes.PLAYER, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+                    // A movie starts: the audiobook pauses.
+                    LaunchedEffect(Unit) { app.books.pause() }
                     PlayerScreen(
                         id = it.arguments?.getString("id").orEmpty(),
                         onExit = { nav.popBackStack() },
                         onPlayNext = { next -> nav.navigate("player/$next") { popUpTo(Routes.PLAYER) { inclusive = true } } },
                     )
+                }
+                composable(Routes.BOOKS) {
+                    BooksScreen(
+                        onBook = { nav.navigate("book/$it") },
+                        onList = { f, t -> nav.navigate("books/list?f=${android.net.Uri.encode(f)}&t=${android.net.Uri.encode(t)}") },
+                        onNowPlaying = { nav.navigate(Routes.NOW_PLAYING) { launchSingleTop = true } },
+                        onSettings = { nav.navigate(Routes.SETTINGS) },
+                        onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } },
+                    )
+                }
+                composable(Routes.BOOK, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+                    BookDetailScreen(
+                        id = it.arguments?.getString("id").orEmpty(),
+                        onBack = { nav.popBackStack() },
+                        onNowPlaying = { nav.navigate(Routes.NOW_PLAYING) { launchSingleTop = true } },
+                        onList = { f, t -> nav.navigate("books/list?f=${android.net.Uri.encode(f)}&t=${android.net.Uri.encode(t)}") },
+                    )
+                }
+                composable(
+                    Routes.BOOK_LIST,
+                    arguments = listOf(
+                        navArgument("f") { type = NavType.StringType; defaultValue = "" },
+                        navArgument("t") { type = NavType.StringType; defaultValue = "" },
+                    ),
+                ) {
+                    BookListScreen(
+                        filter = it.arguments?.getString("f").orEmpty(),
+                        title = it.arguments?.getString("t").orEmpty(),
+                        onBack = { nav.popBackStack() },
+                        onBook = { id -> nav.navigate("book/$id") },
+                    )
+                }
+                composable(Routes.NOW_PLAYING) {
+                    NowPlayingScreen(onBack = { nav.popBackStack() }, onBook = { id -> nav.navigate("book/$id") })
                 }
                 composable(Routes.SEARCH) {
                     SearchScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate("detail/$it") })
@@ -175,7 +232,7 @@ fun HeimkinoNav() {
                 composable(Routes.SETTINGS) { SettingsScreen(onBack = { nav.popBackStack() }, onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } }) }
             }
             // Scrim behind the status bar so scrolled content never collides with the clock.
-            if (route != Routes.PLAYER) {
+            if (route != Routes.PLAYER && route != Routes.NOW_PLAYING) {
                 Box(
                     Modifier
                         .fillMaxWidth()

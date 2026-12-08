@@ -64,10 +64,11 @@ Die Verwaltung hat links eine Leiste mit allen Bereichen:
 
 - **Browser:** Öffne `http://SERVER-IP:8787`. Melde dich mit einem Kopplungscode an, oder mit dem Admin-Passwort.
 - **Android / Android TV:** Installiere die APK (`CINX-x.y.z.apk`). Tippe auf *Server hinzufügen*, trage die Adresse `http://SERVER-IP:8787` und den 6-stelligen Code ein. Du kannst mehrere Server hinzufügen und in den Einstellungen zwischen ihnen wechseln.
+  Ist Audiobookshelf eingerichtet, zeigt die App den Tab *Hörbücher*. Hörbücher laufen im Hintergrund weiter, mit Steuerung in der Benachrichtigung und auf dem Sperrbildschirm. Das Design (System, Dunkel, Hell) stellst du in den Einstellungen unter *Darstellung* ein.
   Auf dem Fernseher bedienst du alles mit der Fernbedienung:
   - Ein Textfeld öffnest du mit OK, danach erscheint die Tastatur.
   - Im Player springst du mit links/rechts 10 Sekunden, mit OK erscheinen die Bedienelemente.
-  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install CINX-0.4.1.apk`, wenn das Entwickler-Debugging aktiv ist.
+  APK auf den Fernseher bringen: Am einfachsten mit *Send Files to TV* oder *Downloader*. Alternativ per `adb install CINX-0.5.0.apk`, wenn das Entwickler-Debugging aktiv ist.
 
 ## Von unterwegs
 
