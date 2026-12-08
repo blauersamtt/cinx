@@ -272,3 +272,10 @@ body.ab-now-open { overflow: hidden; }
   .ab-mini .ab-skip { display: none; }
   .ab-now-icon { width: 42px; height: 42px; }
 }
+
+/* Speaker menu */
+.ab-pop-note { padding: 8px 12px; font-size: 13px; color: rgba(255, 255, 255, .6); max-width: 260px; }
+.ab-pop-vol { display: flex; align-items: center; gap: 10px; padding: 10px 12px 6px; border-top: 1px solid rgba(255, 255, 255, .1); margin-top: 4px; }
+.ab-pop-vol .ico { width: 16px; height: 16px; flex: none; color: rgba(255, 255, 255, .7); }
+.ab-vol { flex: 1; accent-color: #FFB238; background: none; border: 0; padding: 0; }
+.ab-pop-small { font-size: 13px; color: rgba(255, 255, 255, .7); }

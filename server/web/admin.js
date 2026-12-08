@@ -133,7 +133,7 @@ async function loadMain() {
   $('version').textContent = settings.version;
   $('serverAddr').textContent = location.origin;
   // Fill every settings form now: "Speichern" sends all of them, wherever you are.
-  renderServices(); renderLibrarySettings(); renderTranscode();
+  renderServices(); renderLibrarySettings(); renderTranscode(); renderSpeakers();
   await route();
   // keep the "playing" badge in the sidebar current
   const badge = async () => {
@@ -601,6 +601,28 @@ function renderLibrarySettings() {
   renderAutoMap();
 }
 
+function renderSpeakers() {
+  $('speakers').value = (settings.speakers || []).join('\n');
+  $('speakerBase').value = settings.speakerBase || '';
+  if (settings.speakerLan) $('speakerBase').placeholder = settings.speakerLan;
+}
+
+async function scanSpeakersNow() {
+  const msg = $('spkMsg'); const list = $('spkList');
+  msg.className = 'status muted'; msg.textContent = 'Suche im Heimnetz … (bis 10 Sekunden)';
+  try {
+    const r = await api('/api/speakers?refresh=1');
+    list.textContent = '';
+    for (const s of r.speakers) {
+      list.append(el('div', { class: 'kv' }, el('span', {}, el('b', {}, s.name), s.members > 1 ? el('span', { class: 'muted' }, ' (Gruppe)') : null),
+        el('span', { class: 'muted' }, [s.model, s.playing ? `spielt „${s.playing.title}“` : ''].filter(Boolean).join(' · '))));
+    }
+    msg.className = r.speakers.length ? 'status good' : 'status bad';
+    msg.textContent = r.speakers.length ? `${r.speakers.length} gefunden` : 'Keine Lautsprecher gefunden. Trag die IP-Adresse unten ein.';
+  } catch (err) { msg.className = 'status bad'; msg.textContent = err.message; }
+}
+$('spkScan').addEventListener('click', scanSpeakersNow);
+
 function renderTranscode() {
   $('hwaccel').value = settings.hwaccel;
   $('hwaccel').disabled = settings.locked.includes('hwaccel');
@@ -666,6 +688,8 @@ $('save').addEventListener('click', async () => {
   body.pathMap = $('pathMap').value.split('\n').map((l) => l.split('=').map((x) => x.trim())).filter((p) => p.length === 2 && p[0] && p[1]);
   body.hwaccel = $('hwaccel').value;
   body.maxHeight = Number($('maxHeight').value);
+  body.speakers = $('speakers').value.split(/[\s,;]+/).filter(Boolean);
+  body.speakerBase = $('speakerBase').value.trim();
   const msg = $('saveMsg');
   msg.className = 'status muted'; msg.textContent = 'Speichere …';
   try {
