@@ -371,13 +371,9 @@ function tile(item, { wide = false, sub = null, onclick, kindtag = false } = {})
     box, el('div', { class: 't' }, item.title), sub ? el('div', { class: 's' }, sub) : null);
 }
 
-// Every row heading gets a fitting icon (looked up by its words).
-const ROW_ICONS = [[/weiterschauen|weiterhören/i, 'clock'], [/nächste folgen/i, 'tv'], [/neu|kürzlich|demnächst/i, 'sparkles'], [/top|bewert|beliebt/i, 'star'],
-  [/zufällig/i, 'shuffle'], [/merkliste/i, 'bookmark'], [/anfrage|angefragt/i, 'inbox'], [/trend/i, 'trending'], [/weil du|wie dieses|ähnlich/i, 'heart'],
-  [/besetzung|crew/i, 'users'], [/filme/i, 'film'], [/serien/i, 'tv'], [/staffel|folgen/i, 'layers'], [/genre/i, 'compass']];
+// Row headings are plain text: icons in front of every heading made the pages look busy.
 function rowTitle(title) {
-  const hit = typeof title === 'string' && ROW_ICONS.find(([re]) => re.test(title));
-  return hit ? [icon(hit[1]), title] : [title];
+  return [title];
 }
 function row(title, items, opts = {}) {
   if (!items.length) return null;
@@ -535,9 +531,12 @@ async function renderGrid(kind) {
   let genre = saved.genre || '';
   const SORTS = [['added', 'Neu hinzugefügt', 'calendar'], ['year', 'Erscheinungsjahr', 'clock'], ['title', 'A–Z', 'list'], ['rating', 'Bewertung', 'star']];
   const SEEN = [['all', 'Alle'], ['unseen', 'Ungesehen'], ['started', 'Angefangen'], ['seen', 'Gesehen']];
-  const sortBar = el('div', { class: 'pills libsort' });
-  const filterBar = el('div', { class: 'pills libfilter' });
-  const count = el('span', { class: 'muted' });
+  const tabs = el('div', { class: 'segtabs', role: 'tablist', 'aria-label': 'Gesehen' });
+  const sortSel = el('select', { 'aria-label': 'Sortieren', 'data-icon': 'sort', onchange: (e) => { sort = e.target.value; draw(); } },
+    SORTS.map(([k, label]) => el('option', { value: k, selected: sort === k }, label)));
+  const genreSel = el('select', { 'aria-label': 'Genre', 'data-icon': 'filter', onchange: (e) => { genre = e.target.value; draw(); } },
+    el('option', { value: '' }, 'Alle Genres'), genres.map((g) => el('option', { value: g, selected: genre === g }, g)));
+  const count = el('span', { class: 'libcount' });
   const body = el('div', { class: 'libgroups' });
   const groupsOf = (items) => {
     const by = (keyFn) => { const m = new Map(); items.forEach((x) => { const k = keyFn(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); }); return [...m]; };
@@ -554,22 +553,18 @@ async function renderGrid(kind) {
   };
   const draw = () => {
     sessionStorage.setItem(`hk.lib.${kind}`, JSON.stringify({ sort, seen, genre }));
-    sortBar.replaceChildren(...SORTS.map(([k, label, ico]) => el('button', { class: `pill big${sort === k ? ' on' : ''}`, onclick: () => { sort = k; draw(); } }, icon(ico), label)));
-    filterBar.replaceChildren(
-      ...SEEN.map(([k, label]) => el('button', { class: `pill${seen === k ? ' on' : ''}`, onclick: () => { seen = k; draw(); } }, label)),
-      el('span', { class: 'pillsep' }),
-      el('button', { class: `pill${!genre ? ' on' : ''}`, onclick: () => { genre = ''; draw(); } }, 'Alle Genres'),
-      ...genres.map((g) => el('button', { class: `pill dim${genre === g ? ' on' : ''}`, onclick: () => { genre = genre === g ? '' : g; draw(); } }, g)));
+    tabs.replaceChildren(...SEEN.map(([k, label]) => el('button', { class: `segtab${seen === k ? ' on' : ''}`, role: 'tab', 'aria-selected': String(seen === k),
+      onclick: () => { seen = k; draw(); } }, label)));
     const shown = list.filter((x) => (!genre || x.genres.includes(genre)) && (seen === 'all' || seenState(x) === seen)).sort(sorters[sort]);
-    count.textContent = `${shown.length} Titel`;
+    count.textContent = shown.length === list.length ? String(list.length) : `${shown.length} von ${list.length}`;
     body.replaceChildren(...(shown.length ? groupsOf(shown).map(([head, items]) => el('section', { class: 'libgroup' },
-      head ? el('h3', { class: 'grouphead' }, head, el('span', { class: 'muted' }, String(items.length))) : null,
+      head ? el('h3', { class: 'grouphead' }, el('span', {}, head), el('span', { class: 'n' }, String(items.length))) : null,
       el('div', { class: 'grid' }, ...items.map((x) => tile(x, { sub: x.year ? String(x.year) : null })))))
       : [el('p', { class: 'muted', style: { padding: '24px 0' } }, 'Nichts gefunden. Probier einen anderen Filter.')]));
   };
   draw();
-  v.append(el('div', { class: 'page' }, el('div', { class: 'pagehead' }, el('h2', {}, kind === 'movie' ? 'Filme' : 'Serien'), count),
-    sortBar, filterBar, body));
+  v.append(el('div', { class: 'page lib' }, el('div', { class: 'libhead' }, el('h1', {}, kind === 'movie' ? 'Filme' : 'Serien'), count),
+    el('div', { class: 'libbar' }, tabs, el('div', { class: 'libbar-r' }, genreSel, sortSel)), body));
 }
 
 const fold = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
