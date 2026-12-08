@@ -202,7 +202,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpe
                 }
                 if (wide) {
                     Row(Modifier.padding(horizontal = hPad, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-                        val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                        val screenW = rememberScreenDp().width.value
                         val artW = if (it.kind == Kind.Episode) (screenW * 0.34f).coerceAtMost(420f) else (screenW * 0.24f).coerceIn(200f, 260f)
                         Artwork(it, progress[it.key], Modifier.width(artW.dp))
                         Box(Modifier.weight(1f)) { header() }
@@ -242,7 +242,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpe
 
             if (similar.isNotEmpty()) item {
                 SectionTitle("Mehr wie dieses", hPad)
-                LazyRow(contentPadding = PaddingValues(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HkLazyRow(contentPadding = PaddingValues(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(similar, key = { s -> s.key }) { s -> PosterCard(s.poster, s.title, width = if (tv) 130.dp else 112.dp) { onOpen(s.key) } }
                 }
             }

@@ -57,7 +57,7 @@ object Net {
             response.use { res ->
                 val text = try { res.body.string() } catch (e: IOException) { throw friendlyIo(e, url) }
                 if (!res.isSuccessful) {
-                    if (res.code == 428) profileRequired?.invoke()
+                    if (res.code == 428) profileRequired?.invoke(headers["X-Profile"].orEmpty())
                     val server = errorText(text)
                     val hint = when {
                         res.code == 428 -> "Bitte wähle zuerst ein Profil."
@@ -75,8 +75,8 @@ object Net {
             }
         }
 
-    /** Set by the app: called when the server answers 428 ("Bitte Profil wählen"). */
-    @Volatile var profileRequired: (() -> Unit)? = null
+    /** Set by the app: called with the X-Profile the request carried when the server answers 428 ("Bitte Profil wählen"). */
+    @Volatile var profileRequired: ((String) -> Unit)? = null
 }
 
 /** The CINX server answers errors as {"error": "..."}; show just that text. */

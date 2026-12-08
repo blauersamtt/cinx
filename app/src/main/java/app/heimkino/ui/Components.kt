@@ -179,7 +179,7 @@ fun Section(title: String, content: LazyListScope.() -> Unit) {
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
-        LazyRow(
+        HkLazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             content = content,
@@ -258,7 +258,7 @@ fun CenterMessage(title: String, body: String, action: String? = null, onAction:
             Text(body, style = MaterialTheme.typography.bodyMedium, color = HK.Muted, textAlign = TextAlign.Center)
             if (action != null) {
                 Spacer(Modifier.height(20.dp))
-                PrimaryButton(action, null, onClick = onAction)
+                PrimaryButton(action, null, Modifier.tvInitialFocus(), onClick = onAction)
             }
         }
     }
@@ -328,8 +328,8 @@ fun Modifier.tvField(field: TvField): Modifier = if (!field.tv) this else compos
  * ratio would fill the whole screen, so the height is capped to a bit over half the screen.
  */
 fun Modifier.heroSize(ratio: Float): Modifier = composed {
-    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
-    if (cfg.screenWidthDp > cfg.screenHeightDp) fillMaxWidth().height((cfg.screenHeightDp * 0.55f).dp)
+    val screen = rememberScreenDp()
+    if (screen.width > screen.height) fillMaxWidth().height(screen.height * 0.55f)
     else fillMaxWidth().aspectRatio(ratio)
 }
 
@@ -408,7 +408,7 @@ fun InfoTable(rows: List<Pair<String, String>>, modifier: Modifier = Modifier) {
 @Composable
 fun CastRow(cast: List<app.heimkino.data.CastMember>, horizontalPadding: Dp = 16.dp) {
     if (cast.isEmpty()) return
-    LazyRow(contentPadding = PaddingValues(horizontal = horizontalPadding), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    HkLazyRow(contentPadding = PaddingValues(horizontal = horizontalPadding), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         items(cast.size) { i ->
             val c = cast[i]
             Column(
@@ -519,6 +519,6 @@ fun rememberIsTv(): Boolean {
 /** Landscape / TV layout (wider than high). */
 @Composable
 fun rememberWide(): Boolean {
-    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
-    return cfg.screenWidthDp > cfg.screenHeightDp && cfg.screenWidthDp >= 600
+    val screen = rememberScreenDp()
+    return screen.width > screen.height && screen.width >= 600.dp
 }
