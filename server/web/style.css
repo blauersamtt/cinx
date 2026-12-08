@@ -500,10 +500,19 @@ html[data-theme="light"] .wordmark path[fill="#0B0B10"] { fill: #F3F3F6; stroke:
 .facts .fsel { min-width: 260px; }
 .pagehead .fsel { margin-left: auto; }
 .pagehead .fsel-btn { min-width: 170px; }
-.player .fsel-btn { background: rgba(0,0,0,.55); border-color: rgba(255,255,255,.15); color: #fff; min-width: 140px; }
-.player .fsel-menu { background: #1F2026; color: #EEEEF1; }
+.fsel.hidden { display: none; }
+.fsel-btn .ico.lead { transform: none; color: inherit; flex: none; width: 18px; height: 18px; }
+.fsel-btn .lead + span { flex: 1; }
+/* Player: sound and subtitle menus as calm pills on the dark picture, always dark (also in the light theme) */
+.player .fsel-btn { background: rgba(255,255,255,.10); border-color: transparent; color: #fff; min-width: 0; max-width: 260px; gap: 8px;
+  padding: 8px 12px; border-radius: 99px; font-weight: 600; backdrop-filter: blur(8px); }
+.player .fsel-btn:hover, .player .fsel.open .fsel-btn { background: rgba(255,255,255,.18); border-color: transparent; }
+.player .fsel-btn .ico { color: rgba(255,255,255,.7); }
+.player .fsel-menu { background: rgba(24,25,30,.96); color: #EEEEF1; border-color: rgba(255,255,255,.10); box-shadow: 0 18px 50px rgba(0,0,0,.6); }
 .player .fsel-opt { color: #EEEEF1; }
-.player .fsel-opt:hover { background: #2A2C33; }
+.player .fsel-opt:hover, .player .fsel-opt:focus-visible { background: rgba(255,255,255,.10); }
+.player .fsel-opt.on { color: #fff; }
+.player .fsel-opt:disabled { color: rgba(255,255,255,.4); }
 
 /* Pills, cards and tiles: a touch softer */
 .pill { display: inline-flex; align-items: center; gap: 6px; background: var(--surface); }
