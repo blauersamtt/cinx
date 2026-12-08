@@ -17,13 +17,16 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
 
+/** Width of the TV screen in dp the layout is made for. */
+const val TV_WIDTH_DP = 1120f
+
 /** Size steps for the TV, saved as AppState.tvScale (0 = automatic). */
 val TV_SIZES = listOf(0f to "Automatisch", 0.85f to "Kleiner", 1.15f to "Grösser", 1.3f to "Sehr gross")
 
 /**
  * TVs and TV boxes report very different densities for the same picture: 1080p at xhdpi gives 960 dp, at tvdpi
- * 1440 dp (everything tiny), some 4K boxes 640 dp (everything huge). The TV layout is made for a 960 dp wide
- * screen, so it is scaled to that from the real resolution, whatever density the box claims. A 40-inch and a
+ * 1440 dp (everything tiny), some 4K boxes 640 dp (everything huge). The TV layout is made for a [TV_WIDTH_DP] wide
+ * screen (a bit more than Android's 960 dp, which made phone-sized text and buttons look clumsy on a big screen), so it is scaled to that from the real resolution, whatever density the box claims. A 40-inch and a
  * 120-inch screen then show the same picture, just bigger; [factor] nudges it (more on screen or bigger text).
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -36,7 +39,7 @@ fun TvScaled(enabled: Boolean, factor: Float, content: @Composable () -> Unit) {
     val density = remember(conf, factor, cur) {
         val dm = ctx.resources.displayMetrics
         val longPx = max(dm.widthPixels, dm.heightPixels).toFloat()
-        if (longPx <= 0f) cur.density else longPx / 960f * (if (factor > 0f) factor else 1f)
+        if (longPx <= 0f) cur.density else longPx / TV_WIDTH_DP * (if (factor > 0f) factor else 1f)
     }
     CompositionLocalProvider(
         LocalDensity provides Density(density, cur.fontScale),

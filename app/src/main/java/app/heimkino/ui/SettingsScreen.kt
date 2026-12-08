@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,7 +115,7 @@ fun SettingsScreen(onBack: () -> Unit, onProfiles: () -> Unit = {}) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
             IconButton(onClick = onBack, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück") }
-            Text("Einstellungen", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            Text("Einstellungen", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Wordmark(Modifier.padding(end = 16.dp), height = 18.dp)
         }
 
@@ -140,12 +141,12 @@ fun SettingsScreen(onBack: () -> Unit, onProfiles: () -> Unit = {}) {
                 }
             }
             Spacer(Modifier.height(4.dp))
-            SecondaryButton("Server hinzufügen", Icons.Rounded.Add, Modifier.fillMaxWidth()) { editing = ServerConfig() }
+            SecondaryButton("Server hinzufügen", Icons.Rounded.Add, if (app.isTv) Modifier else Modifier.fillMaxWidth()) { editing = ServerConfig() }
         }
 
         if (active != null && active.shared && active.hasServer) {
             SettingsCard("Profil", if (active.profileName.isBlank()) "Noch kein Profil gewählt" else "Auf „${active.displayName}“ schaut gerade ${active.profileName}.") {
-                SecondaryButton("Profil wechseln", Icons.Rounded.SwitchAccount, Modifier.fillMaxWidth(), onClick = onProfiles)
+                SecondaryButton("Profil wechseln", Icons.Rounded.SwitchAccount, if (app.isTv) Modifier else Modifier.fillMaxWidth(), onClick = onProfiles)
             }
         }
 
@@ -190,15 +191,14 @@ private fun ServerRow(s: ServerConfig, active: Boolean, modifier: Modifier, onSe
                 .weight(1f)
                 .focusRing(RoundedCornerShape(10.dp), zoom = 1.02f)
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (active) HK.Accent.copy(alpha = 0.12f) else HK.Surface2)
-                .border(1.dp, if (active) HK.Accent.copy(alpha = 0.6f) else HK.Line, RoundedCornerShape(10.dp))
+                .background(HK.Surface2)
                 .clickable(onClick = onSelect)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(if (active) Icons.Rounded.CheckCircle else Icons.Rounded.Dns, null, tint = if (active) HK.Accent else HK.Muted)
             Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                Text(s.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(s.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 // Which address is in use right now (home network or the second one, e.g. Tailscale).
                 val switches by Reach.changes.collectAsState()
                 val viaAlt = remember(switches, s.serverUrl, s.altUrl) { s.altUrl.isNotBlank() && Reach.usingAlt(normalizeServerUrl(s.serverUrl)) }
@@ -397,14 +397,14 @@ private fun ServerEditor(initial: ServerConfig, onCancel: () -> Unit, onSaved: (
 private fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
     Column(
         Modifier
-            .padding(16.dp)
-            .widthIn(max = 900.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .widthIn(max = 720.dp)
             .fillMaxWidth()
-            .background(HK.Surface, RoundedCornerShape(12.dp))
+            .background(HK.Surface, RoundedCornerShape(10.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = HK.Muted)
         content()
     }

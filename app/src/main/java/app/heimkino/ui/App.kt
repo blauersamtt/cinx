@@ -67,10 +67,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NamedNavArgument
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.heimkino.data.Sab
@@ -235,9 +241,25 @@ fun HeimkinoNav() {
         // Back on the TV start page opens the side menu first, a second Back leaves the app.
         BackHandler(enabled = showRail && route == Routes.HOME && !railFocused) { runCatching { railFocus.requestFocus() } }
         Box(Modifier.fillMaxSize().padding(bottom = if (fullScreen) 0.dp else padding.calculateBottomPadding())) {
-          Box(Modifier.fillMaxSize().padding(start = if (showRail) RAIL_WIDTH else 0.dp)) {
-            NavHost(nav, startDestination = Routes.HOME) {
-                composable(Routes.HOME) {
+          Box(Modifier.fillMaxSize()) {
+            // TV: the old page goes at once and the new one fades in quickly. With the default cross-fade the side menu
+            // vanished while the old page was still fading and jumped left by the menu's width, which looked odd.
+            NavHost(
+                nav,
+                startDestination = Routes.HOME,
+                enterTransition = { if (tv) fadeIn(tween(160)) else fadeIn(tween(700)) },
+                exitTransition = { if (tv) fadeOut(snap()) else fadeOut(tween(700)) },
+                popEnterTransition = { if (tv) fadeIn(tween(160)) else fadeIn(tween(700)) },
+                popExitTransition = { if (tv) fadeOut(snap()) else fadeOut(tween(700)) },
+            ) {
+                // Every page keeps the room for the side menu itself. When it was one padding around everything, the old
+                // page jumped left by the menu's width in the moment the next page (without the menu) opened.
+                fun page(r: String, arguments: List<NamedNavArgument> = emptyList(), content: @Composable (NavBackStackEntry) -> Unit) =
+                    composable(r, arguments) { e ->
+                        val rail = tv && (visibleTabs.any { it.route == r } || r == Routes.SEARCH)
+                        Box(Modifier.fillMaxSize().padding(start = if (rail) RAIL_WIDTH else 0.dp)) { content(e) }
+                    }
+                page(Routes.HOME) {
                     HomeScreen(
                         onOpen = { nav.navigate("detail/$it") },
                         onPlay = { nav.navigate("player/$it") },
@@ -247,7 +269,7 @@ fun HeimkinoNav() {
                         onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } },
                     )
                 }
-                composable(Routes.DETAIL, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+                page(Routes.DETAIL, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
                     DetailScreen(
                         id = it.arguments?.getString("id").orEmpty(),
                         onBack = { nav.popBackStack() },
@@ -255,19 +277,19 @@ fun HeimkinoNav() {
                         onOpen = { id -> nav.navigate("detail/$id") },
                     )
                 }
-                composable(Routes.MOVIES) {
+                page(Routes.MOVIES) {
                     LibraryScreen(Kind.Movie, onOpen = { nav.navigate("detail/$it") }, onBack = { nav.popBackStack() })
                 }
-                composable(Routes.SERIES) {
+                page(Routes.SERIES) {
                     LibraryScreen(Kind.Series, onOpen = { nav.navigate("detail/$it") }, onBack = { nav.popBackStack() })
                 }
-                composable(Routes.PROFILES) {
+                page(Routes.PROFILES) {
                     ProfileScreen(
                         onDone = { if (!nav.popBackStack()) nav.navigate(Routes.HOME) },
                         onSettings = { nav.navigate(Routes.SETTINGS) },
                     )
                 }
-                composable(Routes.PLAYER, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+                page(Routes.PLAYER, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
                     // A movie starts: the audiobook pauses.
                     LaunchedEffect(Unit) { app.books.pause() }
                     PlayerScreen(
@@ -276,7 +298,7 @@ fun HeimkinoNav() {
                         onPlayNext = { next -> nav.navigate("player/$next") { popUpTo(Routes.PLAYER) { inclusive = true } } },
                     )
                 }
-                composable(Routes.BOOKS) {
+                page(Routes.BOOKS) {
                     BooksScreen(
                         onBook = { nav.navigate("book/$it") },
                         onList = { f, t -> nav.navigate("books/list?f=${android.net.Uri.encode(f)}&t=${android.net.Uri.encode(t)}") },
@@ -285,7 +307,7 @@ fun HeimkinoNav() {
                         onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } },
                     )
                 }
-                composable(Routes.BOOK, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+                page(Routes.BOOK, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
                     BookDetailScreen(
                         id = it.arguments?.getString("id").orEmpty(),
                         onBack = { nav.popBackStack() },
@@ -293,7 +315,7 @@ fun HeimkinoNav() {
                         onList = { f, t -> nav.navigate("books/list?f=${android.net.Uri.encode(f)}&t=${android.net.Uri.encode(t)}") },
                     )
                 }
-                composable(
+                page(
                     Routes.BOOK_LIST,
                     arguments = listOf(
                         navArgument("f") { type = NavType.StringType; defaultValue = "" },
@@ -307,20 +329,20 @@ fun HeimkinoNav() {
                         onBook = { id -> nav.navigate("book/$id") },
                     )
                 }
-                composable(Routes.NOW_PLAYING) {
+                page(Routes.NOW_PLAYING) {
                     NowPlayingScreen(onBack = { nav.popBackStack() }, onBook = { id -> nav.navigate("book/$id") })
                 }
-                composable(Routes.SEARCH) {
+                page(Routes.SEARCH) {
                     SearchScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate("detail/$it") })
                 }
-                composable(Routes.REQUESTS) {
+                page(Routes.REQUESTS) {
                     RequestsScreen(
                         onSettings = { nav.navigate(Routes.SETTINGS) },
                         onOpen = { t -> nav.navigate("request/${RequestTargets.put(t)}") },
                         onBook = { go(Routes.BOOKS) },
                     )
                 }
-                composable(Routes.REQUEST, arguments = listOf(navArgument("id") { type = NavType.IntType })) {
+                page(Routes.REQUEST, arguments = listOf(navArgument("id") { type = NavType.IntType })) {
                     RequestDetailScreen(
                         target = RequestTargets.get(it.arguments?.getInt("id") ?: 0),
                         onBack = { nav.popBackStack() },
@@ -328,8 +350,8 @@ fun HeimkinoNav() {
                         onLibrary = { key -> nav.navigate("detail/$key") },
                     )
                 }
-                composable(Routes.DOWNLOADS) { DownloadsScreen(onSettings = { nav.navigate(Routes.SETTINGS) }) }
-                composable(Routes.SETTINGS) { SettingsScreen(onBack = { nav.popBackStack() }, onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } }) }
+                page(Routes.DOWNLOADS) { DownloadsScreen(onSettings = { nav.navigate(Routes.SETTINGS) }) }
+                page(Routes.SETTINGS) { SettingsScreen(onBack = { nav.popBackStack() }, onProfiles = { nav.navigate(Routes.PROFILES) { launchSingleTop = true } }) }
             }
           }
             if (showRail) {
