@@ -721,7 +721,7 @@
       C.progress.data[key] = { ...(prev || {}), pos, dur: b.duration, watched: pos >= b.duration - 30, at: Date.now(), title: b.title, series: b.author };
       const body = { key, pos: Math.round(pos * 10) / 10, dur: b.duration, title: b.title, series: b.author };
       if (keepalive) {
-        try { fetch('/api/progress', { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'X-Heimkino': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); } catch { /* page is going away */ }
+        try { fetch('/api/progress', { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'X-CINX': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); } catch { /* page is going away */ }
         return;
       }
       api('/api/progress', { method: 'POST', body }).then((v) => { C.progress.data[key] = v; }).catch(() => {});

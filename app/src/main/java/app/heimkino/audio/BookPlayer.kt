@@ -17,7 +17,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionToken
-import app.heimkino.HeimkinoApp
+import app.heimkino.CinxApp
 import app.heimkino.MainActivity
 import app.heimkino.data.Book
 import app.heimkino.data.BookChapter
@@ -371,7 +371,7 @@ class BookService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val player = (application as HeimkinoApp).container.books.player
+        val player = (application as CinxApp).container.books.player
         val open = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),

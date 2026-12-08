@@ -3,7 +3,7 @@
     <color name="hk_bg">#FF0B0B10</color>
     <color name="hk_accent">#FFFF6A2B</color>
 
-    <style name="Theme.Heimkino" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Cinx" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/hk_bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

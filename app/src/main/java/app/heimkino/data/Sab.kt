@@ -53,7 +53,7 @@ private data class SabHistory(val slots: List<SabHistorySlot> = emptyList())
 @Serializable
 private data class SabHistoryResponse(val history: SabHistory = SabHistory())
 
-/** SABnzbd API through the Heimkino server, which adds SAB's API key on the NAS. */
+/** SABnzbd API through the CINX server, which adds SAB's API key on the NAS. */
 class Sab(private val cfg: ServerConfig) {
     private fun url(mode: String, extra: String = "") = "${cfg.base}/sab/api?mode=$mode&output=json$extra"
     private suspend fun call(url: String) = Net.get(url, cfg.auth)

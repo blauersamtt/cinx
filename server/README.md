@@ -107,7 +107,7 @@ Normalerweise brauchst du sie nicht. Wenn du sie setzt, haben sie Vorrang vor de
 | `ABS_URL`, `ABS_KEY` | Audiobookshelf (Hörbücher) |
 | `RMAB_URL`, `RMAB_KEY` | ReadMeABook (Hörbücher anfragen) |
 | `PROWLARR_URL`, `PROWLARR_KEY` | Prowlarr (Hörbücher suchen, wenn kein ReadMeABook) |
-| `HEIMKINO_TOKEN` | festes gemeinsames Token für ältere Apps |
+| `CINX_TOKEN` | festes gemeinsames Token für ältere Apps (der alte Name `HEIMKINO_TOKEN` geht weiterhin) |
 | `PATH_MAP` | `/movies=/media/movies;/tv=/media/tv` |
 | `MEDIA_DIRS` | wo nach Ordnern gesucht wird (Standard `/media`) |
 | `HWACCEL` | `auto`, `vaapi`, `qsv` oder `none` |
