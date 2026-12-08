@@ -10,6 +10,10 @@
 - **Detailseiten** wie bei Plex: Besetzung & Crew mit Fotos, Bewertungen (IMDb, Rotten Tomatoes, TMDB, TVmaze), Regie/Drehbuch, Ton- und Untertitelwahl.
 - **Entdecken** wie bei Seerr: Suche nach allen Filmen und Serien, Kürzlich hinzugefügt, Letzte Anfragen (wer hat was angefragt), Merkliste pro Profil. Mit TMDB-Schlüssel zusätzlich Trends, Beliebt, Demnächst, Genres und „Weil du … geschaut hast“.
 
+**Voraussetzung:** Radarr, Sonarr, Prowlarr und SABnzbd laufen schon und funktionieren, für Hörbücher zusätzlich Audiobookshelf. CINX installiert sie nicht mit, es ist die Oberfläche darüber.
+
+Eine Schritt-für-Schritt-Anleitung für Synology, Unraid und QNAP steht auf [zerokool.ch/projekte/cinx](https://zerokool.ch/projekte/cinx/#installation).
+
 Marke, Farben und Logo: siehe Ordner `brand/`.
 
 ## Installation auf Unraid
@@ -26,7 +30,6 @@ Marke, Farben und Logo: siehe Ordner `brand/`.
 
 1. Container `heimkino` stoppen und entfernen (*Remove*). Der Ordner `appdata/heimkino` bleibt dabei unangetastet.
 2. Wie oben die Vorlage `cinx.xml` installieren. Sie nutzt denselben Einstellungsordner: Profile, Geräte, Fortschritt und Kopplungen bleiben erhalten.
-3. Logo: Unraid holt es beim ersten Start von `http://SERVER-IP:8787/icon.png`. Steht dein Server nicht auf 192.168.1.165, passe die *Icon URL* an.
 
 ## Installation mit Docker Compose (Synology, QNAP, Linux …)
 
@@ -108,21 +111,11 @@ Normalerweise brauchst du sie nicht. Wenn du sie setzt, haben sie Vorrang vor de
 | `MAX_HEIGHT` | `720`, `1080`, `1440` oder `2160` |
 | `PUID`, `PGID` | Benutzer, unter dem der Server läuft (Standard 99:100) |
 
-## Image (privat auf GitHub)
+## Image
 
-Bei jedem Push auf `main` baut GitHub Actions (`.github/workflows/docker.yml`) das Image `ghcr.io/blauersamtt/cinx-server` für amd64 und arm64. Unter dem alten Namen `ghcr.io/blauersamtt/heimkino-server` erscheint dasselbe Image weiterhin, bestehende Container laufen also ohne Änderung weiter. Das Image ist **privat**, deshalb muss sich Unraid einmal bei GitHub anmelden.
+Bei jedem Push auf `main` baut GitHub Actions (`.github/workflows/docker.yml`) das Image `ghcr.io/blauersamtt/cinx-server` für amd64 und arm64. Es ist öffentlich, eine Anmeldung bei GitHub ist nicht nötig. Unter dem alten Namen `ghcr.io/blauersamtt/heimkino-server` erscheint dasselbe Image weiterhin, bestehende Container laufen also ohne Änderung weiter.
 
-1. Auf GitHub unter *Settings → Developer settings → Personal access tokens → Tokens (classic)* ein Token erstellen, nur mit dem Recht **read:packages**.
-2. Im Unraid-Terminal einmal ausführen. Den Token gibst du bei der Passwortabfrage ein.
-   ```sh
-   docker login ghcr.io -u blauersamtt
-   ```
-3. Unraid vergisst die Anmeldung beim Neustart. Damit spätere Updates trotzdem klappen, legst du mit dem Plugin *User Scripts* ein Skript mit der Einstellung „At Startup of Array“ an:
-   ```sh
-   echo "DEIN-TOKEN" | docker login ghcr.io -u blauersamtt --password-stdin
-   ```
-
-Wenn andere den Server nutzen sollen, stellst du das Paket auf GitHub auf *public*, dann entfällt die Anmeldung. Ohne GitHub geht es auch so: `docker build -t cinx-server server/`
+Selbst bauen geht auch: `docker build -t cinx-server server/`
 
 ## Prüfen
 
