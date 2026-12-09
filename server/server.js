@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
 
-const VERSION = '0.6.6';
+const VERSION = '0.6.7';
 const env = (k, d = '') => (process.env[k] ?? (k === 'CINX_TOKEN' ? process.env.HEIMKINO_TOKEN : undefined) ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
