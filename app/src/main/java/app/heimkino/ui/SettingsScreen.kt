@@ -175,8 +175,35 @@ fun SettingsScreen(onBack: () -> Unit, onProfiles: () -> Unit = {}) {
                 "CINX $version · Gerätename: ${app.deviceName}",
             style = MaterialTheme.typography.bodySmall,
             color = HK.Muted,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).navigationBarsPadding(),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
+        ZerokoolLine(Modifier.padding(start = 12.dp, end = 16.dp, bottom = 16.dp).navigationBarsPadding())
+    }
+}
+
+/** "CINX ist freie Software (AGPL-3.0) · ein zerokool-Projekt", opens the CINX page on zerokool.ch (where a browser exists). */
+@Composable
+fun ZerokoolLine(modifier: Modifier = Modifier) {
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    Row(
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { runCatching { uri.openUri("https://zerokool.ch/projekte/cinx/") } }
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("CINX ist freie Software (AGPL-3.0) · ein ", style = MaterialTheme.typography.bodySmall, color = HK.Muted)
+        androidx.compose.foundation.Image(
+            androidx.compose.ui.res.painterResource(app.heimkino.R.drawable.ic_zerokool), "zerokool",
+            modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)),
+        )
+        Text(
+            " zerokool",
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text("-Projekt", style = MaterialTheme.typography.bodySmall, color = HK.Muted)
     }
 }
 

@@ -816,3 +816,14 @@ main { padding-top: var(--sa-t); padding-left: var(--sa-l); padding-right: var(-
 .player .vol::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 0; }
 .player .vol::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 0; }
 @media (max-width: 560px) { .player .vol { width: 64px; } }
+
+/* "freie Software · ein zerokool-Projekt" */
+.zkline { margin: 14px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.zkline a { color: inherit; text-decoration: none; }
+.zkline a:hover { color: var(--text); text-decoration: underline; }
+.zkline .zk { white-space: nowrap; }
+.zkline .zk b { font-family: 'Geist Mono', ui-monospace, Menlo, Consolas, monospace; font-weight: 600; color: var(--text); }
+.zkmark { width: 16px; height: 16px; vertical-align: -3px; margin: 0 4px; border-radius: 4px; box-shadow: 0 0 0 1px rgba(255,255,255,.12); }
+.zkfoot { padding: 0 24px calc(90px + var(--sa-b, 0px)); text-align: center; }
+.zkfoot .zkline { margin: 0; }
+@media (min-width: 1000px) { .zkfoot { margin-left: var(--side); } }
