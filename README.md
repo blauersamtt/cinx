@@ -4,6 +4,8 @@
 
 **Your cinema. Your server.** *(say "sin-ex")*
 
+**English** · [Deutsch](README.de.md)
+
 <p>
   <a href="https://github.com/blauersamtt/cinx/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/blauersamtt/cinx?label=release&color=FF6A2B"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
@@ -11,7 +13,10 @@
   <a href="https://zerokool.ch/en/projekte/cinx/"><img alt="Project page" src="https://img.shields.io/badge/zerokool.ch-project%20page-36D6FF"></a>
 </p>
 
-CINX is a private media server for your home with an app for Android, Android TV and the browser. It replaces Plex and Seerr in one: stream movies, shows and audiobooks and request new ones. No account, no cloud, no tracking.
+CINX is a private media server for your home with an app for Android, Android TV and the browser. It replaces **Plex and Seerr** in one: stream movies, shows and audiobooks and request new ones. No account, no cloud, no tracking.
+
+> [!IMPORTANT]
+> **CINX does not download anything itself.** It is the screen on top of an existing *arr setup. **Radarr, Sonarr, Prowlarr and SABnzbd are still needed** and must already be running: they find, download and sort your media, CINX shows and plays it and passes requests on to them. See [Requirements](#requirements).
 
 - Reads the same folders as Radarr and Sonarr, read-only. No second copy.
 - Streams what the device can play untouched, transcodes the rest live (Intel Quick Sync, AMD or CPU).
@@ -37,17 +42,21 @@ Checksums (SHA-256) are listed with every release and on the [project page](http
 
 ## Requirements
 
-CINX is the screen on top. These must already be installed and working:
+CINX replaces **Plex** (watching) and **Seerr** (requesting), nothing else. Everything behind it stays as it is. CINX does not install these services, they must already be set up and working:
 
-| | |
-|---|---|
-| **Radarr** | movies |
-| **Sonarr** | shows |
-| **Prowlarr** | indexers for Radarr and Sonarr |
-| **SABnzbd** | downloads |
-| **Audiobookshelf** | audiobooks (optional) |
+| Service | Needed | What it does for CINX |
+|---|---|---|
+| **Radarr** | yes | manages your movies; CINX reads its folders and sends movie requests to it |
+| **Sonarr** | yes | manages your shows; CINX reads its folders and sends show requests to it |
+| **Prowlarr** | yes | indexers for Radarr and Sonarr (and the audiobook search) |
+| **SABnzbd** | yes | does the downloading; CINX shows the progress |
+| **Audiobookshelf** | optional | audiobooks in CINX |
+| **ReadMeABook** | optional | audiobook requests (without it CINX searches via Prowlarr) |
+| **TMDB API key** | optional | suggestions and trailers on *Discover* |
 
 Plus a NAS or home server with Docker (Synology, QNAP, Unraid, Linux; amd64 or arm64).
+
+**What you can switch off:** Plex and Seerr/Overseerr/Jellyseerr. CINX reads the same media folders read-only, so nothing has to be moved or copied.
 
 ## Install
 
@@ -74,7 +83,7 @@ services:
 
 Then open `http://SERVER-IP:8787/admin`, set a password and connect your services. The Android app is on the [project page](https://zerokool.ch/en/projekte/cinx/) or at `zerokool.ch/cinx.apk`.
 
-All settings in detail (German): [server/README.md](server/README.md)
+All settings in detail (German only for now): [server/README.md](server/README.md)
 
 ## Repository
 
