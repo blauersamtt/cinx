@@ -4,12 +4,36 @@
 
 **Your cinema. Your server.** *(say "sin-ex")*
 
+<p>
+  <a href="https://github.com/blauersamtt/heimkino/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/blauersamtt/heimkino?label=release&color=FF6A2B"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/platforms-Android%20%C2%B7%20Android%20TV%20%C2%B7%20Web-555">
+  <a href="https://zerokool.ch/en/projekte/cinx/"><img alt="Project page" src="https://img.shields.io/badge/zerokool.ch-project%20page-36D6FF"></a>
+</p>
+
 CINX is a private media server for your home with an app for Android, Android TV and the browser. It replaces Plex and Seerr in one: stream movies, shows and audiobooks and request new ones. No account, no cloud, no tracking.
 
 - Reads the same folders as Radarr and Sonarr, read-only. No second copy.
 - Streams what the device can play untouched, transcodes the rest live (Intel Quick Sync, AMD or CPU).
 - Requests like Seerr, detail pages like Plex, profiles with PIN and kids' age limits, audiobooks, play-on-TV.
 - Works on your Wi-Fi and on the go via Tailscale, without opening a port.
+
+<p align="center">
+  <img src="docs/screenshots/cinx-start.webp" width="49%" alt="Home: what's on, continue watching">
+  <img src="docs/screenshots/cinx-detail.webp" width="49%" alt="Detail page with ratings and audio tracks">
+  <img src="docs/screenshots/cinx-entdecken.webp" width="49%" alt="Discover and request">
+  <img src="docs/screenshots/cinx-hoerbuecher.webp" width="49%" alt="Audiobooks">
+</p>
+
+## Download
+
+| | |
+|---|---|
+| **Android & Android TV** | [CINX APK](https://zerokool.ch/cinx.apk) (Android 8+) or from the [latest release](https://github.com/blauersamtt/heimkino/releases/latest) |
+| **iPhone & iPad** | Web app: open CINX in Safari, then *Share → Add to Home Screen* |
+| **Server** | Docker image `ghcr.io/blauersamtt/cinx-server`, Unraid template and ZIP in the [releases](https://github.com/blauersamtt/heimkino/releases) |
+
+Checksums (SHA-256) are listed with every release and on the [project page](https://zerokool.ch/en/projekte/cinx/).
 
 ## Requirements
 
