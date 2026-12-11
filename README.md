@@ -5,7 +5,7 @@
 **Your cinema. Your server.** *(say "sin-ex")*
 
 <p>
-  <a href="https://github.com/blauersamtt/heimkino/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/blauersamtt/heimkino?label=release&color=FF6A2B"></a>
+  <a href="https://github.com/blauersamtt/cinx/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/blauersamtt/cinx?label=release&color=FF6A2B"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-Android%20%C2%B7%20Android%20TV%20%C2%B7%20Web-555">
   <a href="https://zerokool.ch/en/projekte/cinx/"><img alt="Project page" src="https://img.shields.io/badge/zerokool.ch-project%20page-36D6FF"></a>
@@ -29,9 +29,9 @@ CINX is a private media server for your home with an app for Android, Android TV
 
 | | |
 |---|---|
-| **Android & Android TV** | [CINX APK](https://zerokool.ch/cinx.apk) (Android 8+) or from the [latest release](https://github.com/blauersamtt/heimkino/releases/latest) |
+| **Android & Android TV** | [CINX APK](https://zerokool.ch/cinx.apk) (Android 8+) or from the [latest release](https://github.com/blauersamtt/cinx/releases/latest) |
 | **iPhone & iPad** | Web app: open CINX in Safari, then *Share → Add to Home Screen* |
-| **Server** | Docker image `ghcr.io/blauersamtt/cinx-server`, Unraid template and ZIP in the [releases](https://github.com/blauersamtt/heimkino/releases) |
+| **Server** | Docker image `ghcr.io/blauersamtt/cinx-server`, Unraid template and ZIP in the [releases](https://github.com/blauersamtt/cinx/releases) |
 
 Checksums (SHA-256) are listed with every release and on the [project page](https://zerokool.ch/en/projekte/cinx/).
 

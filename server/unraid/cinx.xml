@@ -7,7 +7,7 @@
 <Container version="2">
   <Name>CINX</Name>
   <Repository>ghcr.io/blauersamtt/cinx-server:latest</Repository>
-  <Registry>https://github.com/blauersamtt/heimkino/pkgs/container/cinx-server</Registry>
+  <Registry>https://github.com/blauersamtt/cinx/pkgs/container/cinx-server</Registry>
   <Network>bridge</Network>
   <MyIP/>
   <Shell>sh</Shell>
