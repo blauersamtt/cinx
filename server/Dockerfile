@@ -5,6 +5,15 @@ RUN apk add --no-cache ffmpeg tini su-exec \
  && (apk add --no-cache intel-media-driver libva-intel-driver || true) \
  && (apk add --no-cache mesa-va-gallium || true)
 
+# Name, Logo und WebUI für Unraid & Co., auch ohne Vorlage
+LABEL org.opencontainers.image.title="CINX" \
+      org.opencontainers.image.description="CINX - Dein Kino. Dein Server." \
+      org.opencontainers.image.url="https://zerokool.ch/projekte/cinx/" \
+      org.opencontainers.image.source="https://github.com/blauersamtt/cinx" \
+      org.opencontainers.image.licenses="AGPL-3.0" \
+      net.unraid.docker.icon="https://zerokool.ch/assets/projekte/cinx.png" \
+      net.unraid.docker.webui="http://[IP]:[PORT:8787]/admin"
+
 WORKDIR /app
 COPY server.js entrypoint.sh ./
 COPY web ./web
