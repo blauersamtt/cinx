@@ -268,6 +268,12 @@ body.ab-now-open { overflow: hidden; }
   .ab-panel { top: auto; height: 72%; width: 100%; border-left: 0; border-top: 1px solid rgba(255, 255, 255, .1); border-radius: 18px 18px 0 0; transform: translateY(102%); }
   .ab-pop.right { left: auto; right: 0; transform: none; }
 }
+/* tablets have the bottom tab bar too */
+@media (min-width: 761px) and (max-width: 999px) {
+  .ab-mini { bottom: calc(65px + env(safe-area-inset-bottom)); border-bottom: 1px solid var(--line); }
+  body.ab-has-mini { padding-bottom: 76px; }
+  body.ab-has-mini .toast { bottom: calc(150px + env(safe-area-inset-bottom)); }
+}
 @media (max-width: 400px) {
   .ab-mini .ab-skip { display: none; }
   .ab-now-icon { width: 42px; height: 42px; }

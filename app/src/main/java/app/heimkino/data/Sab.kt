@@ -15,7 +15,6 @@ data class SabSlot(
 ) {
     val isPaused get() = status.equals("Paused", ignoreCase = true)
     val fraction: Float get() = ((percentage.toFloatOrNull() ?: 0f) / 100f).coerceIn(0f, 1f)
-    val cleanName: String get() = filename.replace('.', ' ').replace('_', ' ').trim()
 }
 
 @Serializable
@@ -43,8 +42,9 @@ data class SabHistorySlot(
     val completed: Long = 0,
     val fail_message: String = "",
 ) {
+    /** Done or failed; everything else is still being checked or unpacked. */
+    val finished get() = failed || status.equals("Completed", ignoreCase = true)
     val failed get() = status.equals("Failed", ignoreCase = true)
-    val cleanName: String get() = name.replace('.', ' ').replace('_', ' ').trim()
 }
 
 @Serializable

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -181,29 +182,34 @@ fun SettingsScreen(onBack: () -> Unit, onProfiles: () -> Unit = {}) {
     }
 }
 
-/** "CINX ist freie Software (AGPL-3.0) · ein zerokool-Projekt", opens the CINX page on zerokool.ch (where a browser exists). */
+/** "CINX ist freie Software (AGPL-3.0)" and "Made with ♥ by zerokool.ch"; opens zerokool.ch (where a browser exists). */
 @Composable
 fun ZerokoolLine(modifier: Modifier = Modifier) {
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
-    Row(
+    val small = MaterialTheme.typography.bodySmall
+    Column(
         modifier
+            .focusRing(RoundedCornerShape(8.dp), 1f)
             .clip(RoundedCornerShape(8.dp))
-            .clickable { runCatching { uri.openUri("https://zerokool.ch/projekte/cinx/") } }
+            .clickable { runCatching { uri.openUri("https://zerokool.ch") } }
             .padding(vertical = 6.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text("CINX ist freie Software (AGPL-3.0) · ein ", style = MaterialTheme.typography.bodySmall, color = HK.Muted)
-        androidx.compose.foundation.Image(
-            androidx.compose.ui.res.painterResource(app.heimkino.R.drawable.ic_zerokool), "zerokool",
-            modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)),
-        )
-        Text(
-            " zerokool",
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Text("-Projekt", style = MaterialTheme.typography.bodySmall, color = HK.Muted)
+        Text("CINX ist freie Software (AGPL-3.0)", style = small, color = HK.Muted)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Made with ", style = small, color = HK.Muted)
+            Icon(Icons.Rounded.Favorite, "Liebe", tint = androidx.compose.ui.graphics.Color(0xFFFF4D5E), modifier = Modifier.size(14.dp))
+            Text(" by ", style = small, color = HK.Muted)
+            androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(app.heimkino.R.drawable.ic_zerokool), null,
+                modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)),
+            )
+            Text(
+                " zerokool.ch",
+                style = small.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
     }
 }
 

@@ -177,6 +177,7 @@ function profileMenu() {
       e.currentTarget.replaceChildren(...lbl('video', `Trailer automatisch: ${trailerAuto() ? 'an' : 'aus'}`));
     } }, ...lbl('video', `Trailer automatisch: ${trailerAuto() ? 'an' : 'aus'}`)),
     state.info?.shared && state.info.profiles > 1 ? el('button', { onclick: () => { menu.remove(); whoIsWatching(); } }, ...lbl('users', 'Profil wechseln')) : null,
+    state.info?.user?.canRequest && (state.info.radarr || state.info.sonarr) ? el('button', { onclick: () => { menu.remove(); refreshLibrary(); } }, ...lbl('refresh', refresh.running ? 'Wird erneuert …' : 'Mediathek erneuern')) : null,
     state.role === 'admin' ? el('a', { href: '/admin' }, ...lbl('settings', 'Server verwalten')) : null,
     el('button', { onclick: async () => { await api('/api/logout', { method: 'POST' }).catch(() => {}); location.reload(); } }, ...lbl('logout', 'Abmelden')));
   $('topbar').append(menu);
@@ -404,6 +405,97 @@ function meta(item) {
     item.genres?.length ? el('span', {}, item.genres.slice(0, 3).join(' · ')) : null);
 }
 
+// ---------------------------------------------------------------- "Mediathek erneuern"
+// The server lets Radarr/Sonarr look through their folders again; this shows how far it is and what it found.
+
+const refresh = { running: false };
+function refreshButton() {
+  if (!state.info?.user?.canRequest || (!state.info.radarr && !state.info.sonarr)) return null;
+  const b = el('button', { class: 'btn small refreshbtn', title: 'Ordner neu einlesen und neue Filme und Serien finden', onclick: () => refreshLibrary() });
+  paintRefresh(b);
+  return b;
+}
+function paintRefresh(b) {
+  b.disabled = refresh.running;
+  b.classList.toggle('busy', refresh.running);
+  b.replaceChildren(...lbl('refresh', refresh.running ? 'Wird erneuert …' : 'Mediathek erneuern'));
+}
+const paintAllRefresh = () => document.querySelectorAll('.refreshbtn').forEach(paintRefresh);
+
+async function refreshLibrary() {
+  if (refresh.running) return;
+  refresh.running = true;
+  paintAllRefresh();
+  try {
+    let s = await api('/api/library/refresh', { method: 'POST' });
+    toast('Mediathek wird erneuert. Du kannst weiter stöbern.');
+    while (s.running) {
+      await new Promise((ok) => setTimeout(ok, 2000));
+      s = await api('/api/library/refresh');
+    }
+    if (s.error) throw new Error(s.error);
+    refresh.running = false;
+    await reloadLibrary();
+    const n = [s.added?.movies ? `${s.added.movies} ${s.added.movies === 1 ? 'neuer Film' : 'neue Filme'}` : '',
+      s.added?.episodes ? `${s.added.episodes} ${s.added.episodes === 1 ? 'neue Folge' : 'neue Folgen'}` : ''].filter(Boolean).join(' und ');
+    if (s.folders.length && !P) foldersSheet(s, n);
+    else toast(n ? `${n} gefunden` : 'Alles aktuell, nichts Neues gefunden');
+  } catch (err) { if (!QUIET.has(err.message)) toast(err.message); }
+  refresh.running = false;
+  paintAllRefresh();
+}
+/** Fresh lists everywhere; the page is redrawn only where the library itself is shown. */
+async function reloadLibrary() {
+  episodeCache.clear(); libIndex = null;
+  await loadLibrary(true);
+  if (/^#?\/?(filme|serien)?$/.test(location.hash) && !P && $('modal').classList.contains('hidden')) await route();
+}
+
+/** Folders on the disk that Radarr/Sonarr do not know yet: tick and take over. */
+function foldersSheet(s, found) {
+  const m = $('modal');
+  m.textContent = '';
+  document.body.style.overflow = 'hidden';
+  const status = el('div', { class: 'status' });
+  const picks = new Map();
+  const rows = s.folders.map((f) => {
+    const box = el('input', { type: 'checkbox', checked: f.sure, disabled: !f.title });
+    picks.set(f.key, box);
+    return el('label', { class: `foldrow${f.title ? '' : ' off'}` }, box,
+      el('span', { class: 'foldpic', style: bg(remote(f.poster)) }, f.poster ? null : icon(f.kind === 'movie' ? 'film' : 'tv')),
+      el('span', { class: 'foldtext' }, el('b', {}, f.title ? `${f.title}${f.year ? ` (${f.year})` : ''}` : 'Nicht erkannt'),
+        el('span', { class: 'muted small' }, `${f.kind === 'movie' ? 'Film' : 'Serie'} · Ordner „${f.name}“`),
+        f.title && !f.sure ? el('span', { class: 'small foldwarn' }, 'Bitte prüfen, der Name passt nicht genau.') : null));
+  });
+  const btn = el('button', { class: 'btn primary' });
+  const paint = () => { const n = [...picks.values()].filter((x) => x.checked).length; btn.disabled = !n; btn.replaceChildren(...lbl('plus', n === 1 ? '1 Titel übernehmen' : `${n} Titel übernehmen`)); };
+  picks.forEach((x) => x.addEventListener('change', paint));
+  paint();
+  btn.addEventListener('click', async () => {
+    btn.disabled = true; btn.textContent = 'Wird übernommen …';
+    try {
+      const r = await api('/api/library/adopt', { method: 'POST', body: { keys: [...picks].filter(([, x]) => x.checked).map(([k]) => k) } });
+      if (r.failed.length) { status.className = 'status bad'; status.textContent = r.failed.map((x) => `${x.title}: ${x.error}`).join(' · '); }
+      if (r.done) {
+        toast(`${r.done} Titel übernommen, gleich in der Mediathek zu sehen.`);
+        if (!r.failed.length) closeModal();
+        // Radarr/Sonarr read the files of a new title in the background.
+        setTimeout(() => reloadLibrary().catch(() => {}), 8000);
+      }
+    } catch (err) { status.className = 'status bad'; status.textContent = err.message; }
+    paint();
+  });
+  m.append(el('div', { class: 'sheet foldsheet' },
+    el('button', { class: 'close', onclick: closeModal, 'aria-label': 'Schliessen' }, icon('x')),
+    el('div', { class: 'body' },
+      el('h2', {}, 'Neue Ordner gefunden'),
+      el('p', { class: 'muted' }, `${found ? `${found} sofort übernommen. ` : ''}Diese Ordner liegen auf deinem Server, fehlen aber noch in der Mediathek. Welche möchtest du aufnehmen?`),
+      el('div', { class: 'foldlist' }, rows), status,
+      el('div', { class: 'actions' }, btn, el('button', { class: 'btn', onclick: closeModal }, 'Später')))));
+  show('modal');
+  btn.focus();
+}
+
 // ---------------------------------------------------------------- views
 
 const view = () => $('view');
@@ -417,7 +509,7 @@ async function renderHome() {
   if (!all.length) {
     v.append(el('div', { class: 'page' }, el('div', { class: 'empty' },
       state.info.radarr || state.info.sonarr ? 'Hier ist noch nichts. Sobald Filme oder Serien da sind, erscheinen sie hier.' : 'Radarr und Sonarr sind noch nicht eingerichtet. ',
-      state.role === 'admin' ? el('a', { href: '/admin' }, 'Zur Einrichtung') : null)));
+      state.role === 'admin' ? el('a', { href: '/admin' }, 'Zur Einrichtung') : null), el('div', { style: { textAlign: 'center' } }, refreshButton())));
     return;
   }
   const heroPool = [...all].filter((x) => x.backdrop).sort(byAdded).slice(0, 8);
@@ -486,9 +578,13 @@ async function playSeries(item) {
   if (next) play(next); else toast('Keine abspielbare Folge');
 }
 
+/** A wide picture behind a header: the whole picture on the right, fading into a blurred copy that fills the rest. */
+function artwork(url) {
+  return url ? [el('div', { class: 'artfill', style: bg(url) }), el('div', { class: 'art', style: bg(url) })] : [];
+}
 function heroBlock(item) {
   const p = progress.get(item.key);
-  return el('section', { class: 'hero', style: bg(item.backdrop) },
+  return el('section', { class: 'hero' }, artwork(item.backdrop),
     el('div', { class: 'info' },
       item.logo ? el('img', { class: 'logoimg', src: item.logo, alt: item.title, onerror: (e) => e.target.replaceWith(el('h1', {}, item.title)) }) : el('h1', {}, item.title),
       meta(item),
@@ -563,7 +659,7 @@ async function renderGrid(kind) {
       : [el('p', { class: 'muted', style: { padding: '24px 0' } }, 'Nichts gefunden. Probier einen anderen Filter.')]));
   };
   draw();
-  v.append(el('div', { class: 'page lib' }, el('div', { class: 'libhead' }, el('h1', {}, kind === 'movie' ? 'Filme' : 'Serien'), count),
+  v.append(el('div', { class: 'page lib' }, el('div', { class: 'libhead' }, el('h1', {}, kind === 'movie' ? 'Filme' : 'Serien'), count, refreshButton()),
     el('div', { class: 'libbar' }, tabs, el('div', { class: 'libbar-r' }, genreSel, sortSel)), body));
 }
 
@@ -676,7 +772,7 @@ function detailShell(item, { poster, wide = false, backdrop }) {
   if (item.playable && item.kind !== 'series') posterBox.append(el('button', { class: 'bigplay', 'aria-label': 'Abspielen', onclick: () => play(item) }, icon('play')));
   const info = el('div', { class: 'dinfo' });
   const root = el('div', { class: 'detail' },
-    el('div', { class: 'backdrop', style: bg(backdrop) }),
+    el('div', { class: 'backdrop' }, artwork(backdrop)),
     el('div', { class: `dhead${wide ? ' wide' : ''}` }, posterBox, info));
   return { root, info };
 }
@@ -1556,21 +1652,82 @@ async function openRequest(r) {
 function requestButton(r, known, status) {
   const btn = el('button', { class: 'btn primary', disabled: !!known },
     known === 'da' ? lbl('check', 'In deiner Bibliothek') : known === 'angefragt' ? lbl('clock', 'Bereits angefragt') : lbl('plus', 'Anfragen'));
-  btn.addEventListener('click', async () => {
-    btn.disabled = true; btn.textContent = 'Wird angefragt …';
+  btn.addEventListener('click', () => askRequest(r, () => {
+    btn.disabled = true;
+    btn.replaceChildren(...lbl('check', 'Angefragt'));
+    status.className = 'status good';
+    status.textContent = state.info.sab ? 'Läuft. Sobald der Download startet, siehst du ihn unter Downloads.' : 'Läuft. Sobald es da ist, erscheint es in deiner Bibliothek.';
+  }));
+  return btn;
+}
+
+/**
+ * Asks how to request a title: quality profile, folder and (series) which seasons. `onDone` runs after Radarr/Sonarr
+ * accepted it. Opens over the page as its own dialog.
+ */
+async function askRequest(r, onDone) {
+  const app = r.kind === 'movie' ? 'Radarr' : 'Sonarr';
+  const dlg = el('dialog', { class: 'dlg reqdlg', 'aria-label': `${r.title} anfragen` });
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+  const body = el('div', { class: 'reqdlg-body' }, el('div', { class: 'empty small' }, 'Lädt …'));
+  dlg.append(el('div', { class: 'reqdlg-head', style: bg(pic(r.backdrop)) },
+    el('div', {}, el('span', { class: 'muted small' }, r.kind === 'movie' ? 'Film anfragen' : 'Serie anfragen'), el('h2', {}, `${r.title}${r.year ? ` (${r.year})` : ''}`)),
+    el('button', { class: 'close', onclick: close, 'aria-label': 'Schliessen' }, icon('x'))), body);
+  document.body.append(dlg);
+  dlg.showModal();
+
+  let full; let o;
+  try { [full, o] = await Promise.all([resolveRequest(r), api(`/api/request-options/${r.kind}`)]); } catch (err) {
+    body.replaceChildren(el('p', { class: 'bad' }, err.message), el('div', { class: 'actions' }, el('button', { class: 'btn', onclick: close }, 'Schliessen')));
+    return;
+  }
+  const status = el('div', { class: 'status' });
+  const quality = el('select', { id: 'rqQuality', 'aria-label': 'Qualitätsprofil' }, o.profiles.map((p) => el('option', { value: p.id, selected: p.id === o.default.profile }, `${p.name}${p.id === o.default.profile ? ' (Standard)' : ''}`)));
+  const folder = el('select', { id: 'rqFolder', 'aria-label': 'Ordner' }, o.roots.map((x) => el('option', { value: x.path, selected: x.path === o.default.root }, `${x.path}${x.free ? ` · ${fmtBytes(x.free)} frei` : ''}`)));
+  const std = el('input', { type: 'checkbox' });
+
+  // Series: all seasons, or just some.
+  const seasons = r.kind === 'series' ? (full.raw.seasons || []).filter((x) => x.seasonNumber > 0).sort((a, b) => a.seasonNumber - b.seasonNumber) : [];
+  const chosen = new Set(seasons.map((x) => x.seasonNumber));
+  const chips = el('div', { class: 'pills seasonpick', role: 'group', 'aria-label': 'Staffeln' });
+  const go = el('button', { class: 'btn primary' }, lbl('plus', 'Anfragen'));
+  const drawSeasons = () => {
+    const all = chosen.size === seasons.length;
+    chips.replaceChildren(
+      el('button', { type: 'button', class: `pill${all ? ' on' : ''}`, 'aria-pressed': String(all), onclick: () => { if (all) chosen.clear(); else seasons.forEach((x) => chosen.add(x.seasonNumber)); drawSeasons(); } }, 'Alle'),
+      ...seasons.map(({ seasonNumber: n }) => el('button', { type: 'button', class: `pill${!all && chosen.has(n) ? ' on' : ''}`, 'aria-pressed': String(chosen.has(n)), 'aria-label': `Staffel ${n}`,
+        // From "Alle", the first tap picks just that season.
+        onclick: () => { if (all && seasons.length > 1) { chosen.clear(); chosen.add(n); } else if (chosen.has(n)) chosen.delete(n); else chosen.add(n); drawSeasons(); } }, String(n))));
+    go.disabled = seasons.length > 0 && !chosen.size;
+  };
+  if (seasons.length) drawSeasons();
+
+  go.addEventListener('click', async () => {
+    go.disabled = true; go.textContent = 'Wird angefragt …';
     try {
-      const full = await resolveRequest(r);
-      const idx = await libraryIndex();
-      if (libStatus(idx, full.kind, full).state) { btn.replaceChildren(...lbl('clock', 'Bereits angefragt')); return; }
-      await addRequest(full);
+      const idx = await libraryIndex(true);
+      if (libStatus(idx, full.kind, full).state) throw new Error(`${full.title} ist schon angefragt.`);
+      const profile = Number(quality.value); const root = folder.value;
+      await addRequest(full, { profile, root, seasons: seasons.length && chosen.size < seasons.length ? chosen : null });
+      if (std.checked) await api(`/api/request-options/${r.kind}`, { method: 'POST', body: { profile, root } }).catch((err) => toast(err.message));
       api('/api/requests', { method: 'POST', body: { kind: full.kind, title: full.title, year: full.year, tmdbId: full.tmdbId, tvdbId: full.tvdbId, poster: r.poster || full.poster } }).catch(() => {});
       libraryIndex(true);
-      btn.replaceChildren(...lbl('check', 'Angefragt'));
-      status.className = 'status good';
-      status.textContent = state.info.sab ? 'Läuft. Sobald der Download startet, siehst du ihn unter Downloads.' : 'Läuft. Sobald es da ist, erscheint es in deiner Bibliothek.';
-    } catch (err) { btn.disabled = false; btn.replaceChildren(...lbl('plus', 'Anfragen')); status.className = 'status bad'; status.textContent = err.message; }
+      close();
+      onDone();
+    } catch (err) { go.disabled = false; go.replaceChildren(...lbl('plus', 'Anfragen')); status.className = 'status bad'; status.textContent = err.message; }
   });
-  return btn;
+
+  body.replaceChildren(
+    el('label', { for: 'rqQuality' }, 'Qualitätsprofil'), quality,
+    ...(o.roots.length > 1 ? [el('label', { for: 'rqFolder' }, 'Ordner'), folder] : []),
+    ...(seasons.length > 1 ? [el('div', { class: 'reqlabel' }, 'Staffeln'), chips] : []),
+    ...(o.canSetDefault ? [el('label', { class: 'stdcheck' }, std, 'Diese Auswahl als Standard für alle merken')] : []),
+    el('p', { class: 'muted small' }, `${app} sucht sofort danach.`),
+    status,
+    el('div', { class: 'actions' }, go, el('button', { class: 'btn', onclick: close }, 'Abbrechen')));
+  go.focus();
 }
 
 async function renderTitle(kind, id) {
@@ -1642,28 +1799,13 @@ function requestSheet(r, st = { state: '' }) {
   document.body.style.overflow = 'hidden';
   const status = el('div', { class: 'status' });
   const known = st.state || (r.added ? (r.available ? 'da' : 'angefragt') : '');
-  const btn = el('button', { class: 'btn primary', disabled: !!known },
-    known === 'da' ? lbl('check', 'In deiner Bibliothek') : known === 'angefragt' ? lbl('clock', 'Bereits angefragt') : lbl('plus', 'Anfragen'));
+  const btn = requestButton(r, known, status);
   const metaLine = el('div', { class: 'meta big' },
     r.year ? el('span', {}, String(r.year)) : null,
     el('span', { class: 'chip' }, r.kind === 'movie' ? 'Film' : 'Serie'),
     r.runtime ? el('span', {}, fmtMin(r.runtime)) : null,
     r.rating ? el('span', { class: 'rate' }, icon('star'), Number(r.rating).toFixed(1)) : null,
     r.genres?.length ? el('span', {}, r.genres.slice(0, 3).join(' · ')) : null);
-  btn.addEventListener('click', async () => {
-    btn.disabled = true; btn.textContent = 'Wird angefragt …';
-    try {
-      const full = await resolveRequest(r);
-      const idx = await libraryIndex();
-      if (libStatus(idx, full.kind, full).state) { btn.replaceChildren(...lbl('clock', 'Bereits angefragt')); return; }
-      await addRequest(full);
-      api('/api/requests', { method: 'POST', body: { kind: full.kind, title: full.title, year: full.year, tmdbId: full.tmdbId, tvdbId: full.tvdbId, poster: r.poster || full.poster } }).catch(() => {});
-      libraryIndex(true);
-      btn.replaceChildren(...lbl('check', 'Angefragt'));
-      status.className = 'status good';
-      status.textContent = state.info.sab ? 'Läuft. Sobald der Download startet, siehst du ihn unter Downloads.' : 'Läuft. Sobald es da ist, erscheint es in deiner Bibliothek.';
-    } catch (err) { btn.disabled = false; btn.textContent = '+ Anfragen'; status.className = 'status bad'; status.textContent = err.message; }
-  });
   m.append(el('div', { class: 'sheet reqsheet' },
     el('button', { class: 'close', onclick: closeModal, 'aria-label': 'Schließen' }, icon('x')),
     el('div', { class: 'cover', style: bg(r.backdrop) }),
@@ -1685,14 +1827,14 @@ function requestSheet(r, st = { state: '' }) {
   }
 }
 
-async function addRequest(r) {
+async function addRequest(r, { profile, root, seasons = null }) {
   const app = r.kind === 'movie' ? 'radarr' : 'sonarr';
-  const [profiles, roots] = await Promise.all([api(`/${app}/api/v3/qualityprofile`), api(`/${app}/api/v3/rootfolder`)]);
-  if (!profiles[0]) throw new Error(`In ${r.kind === 'movie' ? 'Radarr' : 'Sonarr'} fehlt ein Qualitätsprofil.`);
-  if (!roots[0]) throw new Error(`In ${r.kind === 'movie' ? 'Radarr' : 'Sonarr'} ist noch kein Medienordner (Root Folder) eingerichtet.`);
-  const body = { ...r.raw, qualityProfileId: profiles[0].id, rootFolderPath: roots[0].path, monitored: true };
+  const body = { ...r.raw, qualityProfileId: profile, rootFolderPath: root, monitored: true };
   if (r.kind === 'movie') Object.assign(body, { minimumAvailability: 'released', addOptions: { searchForMovie: true } });
-  else Object.assign(body, { seasonFolder: true, addOptions: { monitor: 'all', searchForMissingEpisodes: true } });
+  else if (seasons) {
+    // Without "monitor" Sonarr follows the seasons in the list.
+    Object.assign(body, { seasonFolder: true, seasons: (r.raw.seasons || []).map((x) => ({ ...x, monitored: seasons.has(x.seasonNumber) })), addOptions: { searchForMissingEpisodes: true } });
+  } else Object.assign(body, { seasonFolder: true, addOptions: { monitor: 'all', searchForMissingEpisodes: true } });
   await api(`/${app}/api/v3/${r.kind === 'movie' ? 'movie' : 'series'}`, { method: 'POST', body });
 }
 
@@ -1721,6 +1863,7 @@ const FAIL_DE = [
   [/password|encrypted/i, 'Das Archiv ist mit einem Passwort geschützt.'],
   [/duplicate/i, 'Doppelter Download, übersprungen.'],
   [/disk|space/i, 'Kein Speicherplatz frei.'],
+  [/cannot be completed|not-complete/i, 'Beim Anbieter nicht mehr vollständig vorhanden.'],
   [/aborted|abort/i, 'Abgebrochen.'],
   [/out of retention|articles? (were|are) missing|missing articles/i, 'Beim Anbieter nicht mehr vollständig vorhanden.'],
 ];
@@ -1730,7 +1873,7 @@ const STATE_DE = {
   Propagating: ['Wartet', 'clock'], Checking: ['Prüft', 'refresh'], Verifying: ['Prüft', 'refresh'], Repairing: ['Repariert', 'refresh'],
   Extracting: ['Entpackt', 'layers'], Moving: ['Verschiebt', 'layers'], Running: ['Nachbearbeitung', 'refresh'],
 };
-const fmtBytes = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.round((b || 0) / 1e3)} KB`);
+const fmtBytes = (b) => (b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.round((b || 0) / 1e3)} KB`);
 function dayLabel(ts) {
   const d = new Date(ts); const today = new Date(); today.setHours(0, 0, 0, 0);
   const diff = Math.round((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
@@ -1743,30 +1886,45 @@ async function renderDownloads() {
   v.textContent = '';
   const page = el('div', { class: 'page downloads' });
   v.append(page);
-  page.append(el('div', { class: 'pagehead' }, el('h2', {}, icon('download'), 'Downloads')));
+  const head = el('div', { class: 'libhead' }, el('h1', {}, 'Downloads'));
+  page.append(head);
   if (!state.info.sab) { page.append(el('div', { class: 'empty' }, icon('download'), 'SABnzbd ist nicht eingerichtet.')); return; }
   const sab = (q) => api(`/sab/api?output=json&${q}`);
   let filter = 'alle';
-  const stats = el('div', { class: 'dlstats' });
-  const pills = el('div', { class: 'pills' });
-  const box = el('div');
-  page.append(stats, pills, box);
+  let limit = 40;
+  const now = el('section', { class: 'dlnow' });
+  const tabs = el('div', { class: 'segtabs', role: 'tablist', 'aria-label': 'Downloads filtern' });
+  const box = el('div', { class: 'dlhist' });
+  page.append(now, el('div', { class: 'libbar dlbar' }, tabs), box);
 
   // What each download id belongs to (Radarr/Sonarr queue + recent grabs). Refreshed every 30 s.
   const media = new Map();
   let mediaAt = 0;
-  const poster = (images) => remote((images || []).find((i) => i.coverType === 'poster')?.remoteUrl);
+  // Titles in the library have their poster on the server; only unknown ones need the address on the web.
+  const poster = (x, svc) => (x?.id ? `/${svc}/MediaCover/${x.id}/poster-500.jpg` : remote((x?.images || []).find((i) => i.coverType === 'poster')?.remoteUrl));
   const remember = (r, kind) => {
     if (!r.downloadId) return;
     const m = r.movie; const sr = r.series; const ep = r.episode;
+    const old = media.get(String(r.downloadId).toLowerCase());
     media.set(String(r.downloadId).toLowerCase(), {
-      kind, title: m?.title || sr?.title, year: m?.year || sr?.year, poster: poster(m?.images || sr?.images),
+      kind, title: m?.title || sr?.title, year: m?.year || sr?.year, poster: m ? poster(m, 'radarr') : poster(sr, 'sonarr'),
       sub: ep ? `S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')}${ep.title ? ` · ${ep.title}` : ''}` : null,
-      href: m?.id ? `#/film/${m.id}` : sr?.id ? `#/serie/${sr.id}` : null, arrState: r.trackedDownloadState, arrMsg: (r.statusMessages || []).flatMap((x) => x.messages || [])[0],
+      href: m?.id ? `#/film/${m.id}` : sr?.id ? `#/serie/${sr.id}` : null,
       // Queue records (not history) can be removed through Radarr/Sonarr.
-      ...(r.trackedDownloadStatus !== undefined && r.id ? { queueIds: [...(media.get(String(r.downloadId).toLowerCase())?.queueIds || []), r.id], svc: kind === 'series' ? 'sonarr' : 'radarr' } : {}),
+      ...(r.trackedDownloadStatus !== undefined && r.id ? { queueIds: [...(old?.queueIds || []), r.id], svc: kind === 'series' ? 'sonarr' : 'radarr' } : {}),
     });
   };
+  // Older downloads are no longer in the lists of Radarr/Sonarr: find them in the library by name.
+  const key = (t) => fold(String(t || '').replace(/ß/g, 'ss')).replace(/[^a-z0-9]+/g, '');
+  const byName = new Map();
+  [...state.movies, ...state.series].forEach((x) => [x.title, x.raw?.originalTitle, x.raw?.cleanTitle, ...(x.raw?.alternateTitles || []).map((a) => a.title)]
+    .forEach((t) => { const k = key(t); if (k) byName.set(`${x.kind}:${k}`, [...(byName.get(`${x.kind}:${k}`) || []), x]); }));
+  const fromLibrary = (kind, rel) => {
+    const hits = byName.get(`${kind}:${key(rel.title)}`) || [];
+    const x = kind === 'movie' && rel.year ? hits.find((h) => Math.abs((h.year || 0) - rel.year) <= 1) : hits[0];
+    return x ? { kind, title: x.title, year: x.year, poster: x.poster, href: href(x) } : null;
+  };
+
   /** Cancels a download: through Radarr/Sonarr when they know it (so they do not grab it again at once), else in SABnzbd. */
   const cancel = async (nzo) => {
     const m = media.get(String(nzo).toLowerCase());
@@ -1791,16 +1949,22 @@ async function renderDownloads() {
         return;
       }
       clearTimeout(armed); armed = null;
-      b.disabled = true;
+      b.disabled = true; b.classList.remove('armed');
       try { await cancel(nzo); toast('Download abgebrochen'); } catch (err) { toast(err.message); }
-      draw();
+      draw(true);
     };
     return b;
   };
+  const act = (name, label, run, done) => el('button', { class: 'iconbtn round', 'aria-label': label, title: label, onclick: async (e) => {
+    e.currentTarget.disabled = true;
+    try { const r = await run(); if (r?.status === false) throw new Error(r.error || 'Das hat nicht geklappt.'); if (done) toast(done); } catch (err) { toast(err.message); }
+    draw(true);
+  } }, icon(name));
+
   const loadMedia = async () => {
     if (Date.now() - mediaAt < 30_000) return;
     mediaAt = Date.now();
-    const q = 'page=1&pageSize=100&sortKey=date&sortDirection=descending';
+    const q = 'page=1&pageSize=200&sortKey=date&sortDirection=descending';
     const [rq, sq, rh, sh] = await Promise.all([
       state.info.radarr ? api('/radarr/api/v3/queue?pageSize=200&includeMovie=true').catch(() => null) : null,
       state.info.sonarr ? api('/sonarr/api/v3/queue?pageSize=200&includeSeries=true&includeEpisode=true').catch(() => null) : null,
@@ -1810,111 +1974,116 @@ async function renderDownloads() {
     // Library items fill in what history leaves out (Radarr history may come without the movie).
     const byMovie = new Map(state.movies.map((x) => [x.id, x])); const bySeries = new Map(state.series.map((x) => [x.id, x]));
     const fill = (r) => {
-      if (!r.movie && r.movieId && byMovie.get(r.movieId)) { const x = byMovie.get(r.movieId); r.movie = { id: x.id, title: x.title, year: x.year, images: x.raw?.images }; }
-      if (!r.series && r.seriesId && bySeries.get(r.seriesId)) { const x = bySeries.get(r.seriesId); r.series = { id: x.id, title: x.title, year: x.year, images: x.raw?.images }; }
+      if (!r.movie && byMovie.get(r.movieId)) { const x = byMovie.get(r.movieId); r.movie = { id: x.id, title: x.title, year: x.year }; }
+      if (!r.series && bySeries.get(r.seriesId)) { const x = bySeries.get(r.seriesId); r.series = { id: x.id, title: x.title, year: x.year }; }
       return r;
     };
-    [rh, sh].forEach((h, i) => (h?.records || []).forEach((r) => remember(fill(r), i ? 'series' : 'movie')));
-    [rq, sq].forEach((h, i) => (h?.records || []).forEach((r) => remember(fill(r), i ? 'series' : 'movie')));
+    media.clear();
+    [rh, sh, rq, sq].forEach((h, i) => (h?.records || []).forEach((r) => remember(fill(r), i % 2 ? 'series' : 'movie')));
   };
 
-  const card = (o) => {
-    const m = media.get(String(o.id).toLowerCase());
-    const rel = parseRelease(o.name);
-    const kind = m?.kind || (rel.season ? 'series' : /audiobook|hörbuch|hoerbuch/i.test(o.name) ? 'audio' : 'movie');
-    const sub = m?.sub || (rel.season ? `Staffel ${rel.season}${rel.episode ? ` · Folge ${rel.episode}` : ' · komplett'}` : null);
-    const title = m?.title || rel.title;
-    const year = m?.year || rel.year;
-    const pic = el(m?.href ? 'a' : 'div', { class: 'dlposter', href: m?.href || false, style: bg(m?.poster) }, m?.poster ? null : icon(kind === 'series' ? 'tv' : kind === 'audio' ? 'headphones' : 'film'));
-    const tags = el('div', { class: 'dltags' }, el('span', { class: `kindtag static ${kind}` }, kind === 'series' ? 'SERIE' : kind === 'audio' ? 'HÖRBUCH' : 'FILM'),
-      rel.tags.map((t) => el('span', { class: 'tag' }, t)));
-    return { m, kind, el: (right, extra) => el('div', { class: `dlcard ${o.cls || ''}`, title: rel.raw },
-      pic,
-      el('div', { class: 'dlmain' },
-        el('div', { class: 'dltitle' }, el('b', {}, title), year ? el('span', { class: 'muted' }, String(year)) : null),
-        sub ? el('div', { class: 'dlsub' }, sub) : null,
-        tags, extra),
-      right) };
+  const describe = (id, name) => {
+    const rel = parseRelease(name);
+    let m = media.get(String(id).toLowerCase());
+    const kind = m?.kind || (rel.season ? 'series' : /audiobook|hörbuch|hoerbuch/i.test(name) ? 'audio' : 'movie');
+    if (!m?.title && kind !== 'audio') m = { ...m, ...fromLibrary(kind, rel) };
+    return { kind, rel, title: m?.title || rel.title, year: kind === 'movie' ? m?.year || rel.year : null, href: m?.href, poster: m?.poster,
+      sub: m?.sub || (rel.season ? `Staffel ${rel.season}${rel.episode ? ` · Folge ${rel.episode}` : ' · komplett'}` : null) };
   };
+  const picture = (d) => {
+    const ico = icon(d.kind === 'series' ? 'tv' : d.kind === 'audio' ? 'headphones' : 'film');
+    return el(d.href ? 'a' : 'div', { class: 'dlposter', href: d.href || false, tabindex: d.href ? '-1' : false }, ico,
+      d.poster ? el('img', { src: d.poster, alt: '', loading: 'lazy', onerror: (e) => e.target.remove() }) : null);
+  };
+  const heading = (d) => el('div', { class: 'dltitle' }, d.href ? el('a', { href: d.href }, d.title) : el('b', {}, d.title), d.year ? el('span', { class: 'muted' }, String(d.year)) : null);
+  const kindName = { movie: 'Film', series: 'Serie', audio: 'Hörbuch' };
+  const details = (d) => [kindName[d.kind], ...d.rel.tags].join(' · ');
+  const want = (kind, isFail) => filter === 'alle' || (filter === 'filme' && kind === 'movie') || (filter === 'serien' && kind === 'series') || (filter === 'fehler' && isFail);
 
-  const draw = async () => {
-    if (!box.isConnected) { clearInterval(dlTimer); return; }
+  let busy = false;
+  let lastHist = '';
+  const draw = async (force = false) => {
+    if (!page.isConnected) { clearInterval(dlTimer); return; }
+    // Do not pull a button away while somebody is about to press it.
+    if (!force && (busy || page.querySelector('.armed'))) return;
+    busy = true;
     try {
-      const [[{ queue }, { history }]] = await Promise.all([Promise.all([sab('mode=queue'), sab('mode=history&limit=40')]), loadMedia()]);
+      const [{ queue }, { history }] = await Promise.all([sab('mode=queue'), sab(`mode=history&limit=${limit}`), loadMedia()]);
+      if (!force && page.querySelector('.armed')) return;
+      page.querySelector('.dlerror')?.remove();
       const paused = queue.paused;
       const speed = Number(queue.kbpersec || 0) / 1024;
-      const failed = history.slots.filter((h) => h.status === 'Failed');
-      stats.replaceChildren(
-        el('div', { class: 'dlstat' }, icon('activity'), el('div', {}, el('b', {}, paused ? 'Pausiert' : `${speed.toFixed(1)} MB/s`), el('span', {}, 'Tempo'))),
-        el('div', { class: 'dlstat' }, icon('clock'), el('div', {}, el('b', {}, queue.slots.length ? (queue.timeleft || '–') : '–'), el('span', {}, 'Restzeit'))),
-        el('div', { class: 'dlstat' }, icon('layers'), el('div', {}, el('b', {}, String(queue.slots.length)), el('span', {}, `wartend · ${(Number(queue.mbleft || 0) / 1024).toFixed(1)} GB offen`))),
-        el('div', { class: `dlstat${failed.length ? ' warn' : ''}` }, icon(failed.length ? 'x' : 'check'), el('div', {}, el('b', {}, String(failed.length)), el('span', {}, 'fehlgeschlagen'))),
-        el('button', { class: `btn${paused ? ' primary' : ''}`, onclick: async () => { await sab(`mode=${paused ? 'resume' : 'pause'}`); draw(); } },
-          ...(paused ? lbl('play', 'Alle fortsetzen') : lbl('pause', 'Alle pausieren'))));
+      const post = history.slots.filter((h) => !['Completed', 'Failed'].includes(h.status));
+      const done = history.slots.filter((h) => ['Completed', 'Failed'].includes(h.status)).map((h) => ({ h, fail: h.status === 'Failed', d: describe(h.nzo_id, h.name) }));
+      const failed = done.filter((x) => x.fail).length;
+      const running = queue.slots.length + post.length;
 
-      // filter pills
-      pills.replaceChildren(...[['alle', 'Alle', 'list'], ['filme', 'Filme', 'film'], ['serien', 'Serien', 'tv'], ['fehler', `Fehler${failed.length ? ` (${failed.length})` : ''}`, 'x']]
-        .map(([k, t, ic]) => el('button', { class: `pill${filter === k ? ' on' : ''}`, onclick: () => { filter = k; draw(); } }, icon(ic), t)));
-      const want = (kind, isFail) => filter === 'alle' || (filter === 'filme' && kind === 'movie') || (filter === 'serien' && kind === 'series') || (filter === 'fehler' && isFail);
+      // ---- now: one bar with everything about the running downloads, then a card for each
+      const facts2 = queue.slots.length ? [`${fmtBytes(Number(queue.mbleft || 0) * 1048576)} offen`, !paused && queue.timeleft && queue.timeleft !== '0:00:00' ? `noch ${queue.timeleft}` : ''] : [];
+      now.replaceChildren(
+        el('div', { class: `dlstate${paused ? ' paused' : running ? ' on' : ''}` },
+          el('span', { class: 'dlstate-ico' }, icon(paused ? 'pause' : running ? 'download' : 'check')),
+          el('div', { class: 'dlstate-text' },
+            el('b', {}, paused ? 'Pausiert' : queue.slots.length ? `${speed.toFixed(1)} MB/s` : running ? 'Wird fertiggestellt' : 'Alles erledigt'),
+            el('span', { class: 'muted' }, running ? [`${running} ${running === 1 ? 'Download' : 'Downloads'}`, ...facts2].filter(Boolean).join(' · ') : paused ? 'Neue Downloads warten, bis du fortsetzt.' : 'Neue Anfragen erscheinen hier von selbst.')),
+          running || paused ? el('button', { class: `btn small${paused ? ' primary' : ''}`, onclick: async () => { await sab(`mode=${paused ? 'resume' : 'pause'}`).catch((err) => toast(err.message)); draw(true); } },
+            paused ? lbl('play', 'Alle fortsetzen') : lbl('pause', 'Alle pausieren')) : null),
+        running ? el('div', { class: 'dllist' },
+          queue.slots.map((s) => {
+            const d = describe(s.nzo_id, s.filename);
+            const [stTxt] = STATE_DE[s.status] || [s.status];
+            const p = s.status === 'Paused';
+            const pct = Number(s.percentage) || 0;
+            return el('article', { class: 'dlcard', title: d.rel.raw }, picture(d),
+              el('div', { class: 'dlmain' }, heading(d), d.sub ? el('div', { class: 'dlsub' }, d.sub) : null, el('div', { class: 'dlmeta' }, details(d))),
+              el('div', { class: 'dlbtns' },
+                act(p ? 'play' : 'pause', p ? 'Fortsetzen' : 'Pausieren', () => sab(`mode=queue&name=${p ? 'resume' : 'pause'}&value=${encodeURIComponent(s.nzo_id)}`)), cancelBtn(s.nzo_id)),
+              el('div', { class: `dlprog${p || paused ? ' dim' : ''}` },
+                el('div', { class: 'prog', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': d.title }, el('i', { style: { width: `${pct}%` } })),
+                el('div', { class: 'dlprog-text' }, el('span', {}, `${stTxt} · ${pct} %`), el('span', {}, `${fmtBytes((s.mb - s.mbleft) * 1048576)} von ${fmtBytes(s.mb * 1048576)}`),
+                  !p && !paused && s.timeleft && s.timeleft !== '0:00:00' ? el('span', {}, `noch ${s.timeleft}`) : null)));
+          }),
+          post.map((h) => {
+            const d = describe(h.nzo_id, h.name);
+            const [stTxt] = STATE_DE[h.status] || [h.status];
+            return el('article', { class: 'dlcard', title: d.rel.raw }, picture(d),
+              el('div', { class: 'dlmain' }, heading(d), d.sub ? el('div', { class: 'dlsub' }, d.sub) : null, el('div', { class: 'dlmeta' }, details(d))), el('span'),
+              el('div', { class: 'dlprog' }, el('div', { class: 'prog indet' }, el('i')), el('div', { class: 'dlprog-text' }, el('span', {}, `${stTxt} …`))));
+          })) : null);
 
-      box.textContent = '';
-      // 1. active
-      const active = queue.slots.map((s) => {
-        const c = card({ id: s.nzo_id, name: s.filename, cls: 'active' });
-        if (!want(c.kind, false)) return null;
-        const [stTxt, stIco] = STATE_DE[s.status] || [s.status, 'download'];
-        const p = s.status === 'Paused';
-        const pct = Number(s.percentage) || 0;
-        return c.el(
-          el('div', { class: 'dlside' },
-            el('span', { class: `stchip ${p ? 'gone' : 'run'}` }, icon(stIco), stTxt),
-            el('div', { class: 'dlbtns' },
-              el('button', { class: 'iconbtn round', 'aria-label': p ? 'Fortsetzen' : 'Pausieren', title: p ? 'Fortsetzen' : 'Pausieren',
-                onclick: async () => { await sab(`mode=queue&name=${p ? 'resume' : 'pause'}&value=${encodeURIComponent(s.nzo_id)}`); draw(); } }, icon(p ? 'play' : 'pause')),
-              cancelBtn(s.nzo_id))),
-          el('div', { class: 'dlprog' },
-            el('div', { class: 'prog' }, el('i', { style: { width: `${pct}%` } })),
-            el('div', { class: 'muted small' }, `${pct} % · ${fmtBytes((s.mb - s.mbleft) * 1048576)} von ${fmtBytes(s.mb * 1048576)}${!p && s.timeleft ? ` · noch ${s.timeleft}` : ''}`)));
-      }).filter(Boolean);
-      // post-processing in SAB history (still running) belongs to "active" as well
-      const post = history.slots.filter((h) => !['Completed', 'Failed'].includes(h.status)).map((h) => {
-        const c = card({ id: h.nzo_id, name: h.name, cls: 'active' });
-        if (!want(c.kind, false)) return null;
-        const [stTxt, stIco] = STATE_DE[h.status] || [h.status, 'refresh'];
-        return c.el(el('div', { class: 'dlside' }, el('span', { class: 'stchip run' }, icon(stIco), stTxt)), el('div', { class: 'dlprog' }, el('div', { class: 'prog indet' }, el('i'))));
-      }).filter(Boolean);
-      if (filter !== 'fehler') {
-        box.append(el('section', { class: 'dlsec' }, el('h3', {}, icon('download'), 'Läuft gerade', el('span', { class: 'count' }, String(active.length + post.length))),
-          active.length + post.length ? el('div', { class: 'dllist' }, active, post)
-            : el('div', { class: 'empty small' }, icon('check'), paused ? 'Pausiert – nichts läuft.' : 'Alles erledigt. Neue Anfragen erscheinen hier automatisch.')));
-      }
-      // 2. finished, grouped by day
-      const done = history.slots.filter((h) => ['Completed', 'Failed'].includes(h.status));
-      const groups = new Map();
-      done.forEach((h) => {
-        const isFail = h.status === 'Failed';
-        const c = card({ id: h.nzo_id, name: h.name, cls: isFail ? 'failed' : 'done' });
-        if (!want(c.kind, isFail)) return;
-        const imported = c.m?.arrState === 'imported';
-        const node = c.el(
-          el('div', { class: 'dlside' },
-            isFail ? el('span', { class: 'stchip bad' }, icon('x'), 'Fehler') : el('span', { class: 'stchip da' }, icon('check'), imported ? 'In der Bibliothek' : 'Fertig'),
-            el('span', { class: 'muted small' }, new Date((h.completed || 0) * 1000).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }))),
-          isFail ? el('div', { class: 'dlfail' }, icon('info'), el('span', {}, failText(h.fail_message)))
-            : el('div', { class: 'muted small' }, fmtBytes(Number(h.bytes) || 0)));
-        const key = dayLabel((h.completed || 0) * 1000);
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(node);
+      // ---- finished: one list, a heading for each day. Redrawn only when something changed.
+      const sig = JSON.stringify([filter, limit, history.noofslots, done.map(({ h, d }) => [h.nzo_id, h.status, d.title, d.sub, d.poster])]);
+      if (sig === lastHist) return;
+      lastHist = sig;
+      tabs.replaceChildren(...[['alle', 'Alle'], ['filme', 'Filme'], ['serien', 'Serien'], ['fehler', failed ? `Fehler (${failed})` : 'Fehler']]
+        .map(([k, t]) => el('button', { class: `segtab${filter === k ? ' on' : ''}`, role: 'tab', 'aria-selected': String(filter === k), onclick: () => { filter = k; draw(true); } }, t)));
+      const days = new Map();
+      done.filter((x) => want(x.d.kind, x.fail)).forEach(({ h, fail, d }) => {
+        const at = (h.completed || 0) * 1000;
+        const day = dayLabel(at);
+        if (!days.has(day)) days.set(day, []);
+        days.get(day).push(el('article', { class: `dlrow${fail ? ' failed' : ''}`, title: d.rel.raw }, picture(d),
+          el('div', { class: 'dlmain' }, heading(d), d.sub ? el('div', { class: 'dlsub' }, d.sub) : null,
+            fail ? el('div', { class: 'dlfail' }, failText(h.fail_message)) : null,
+            el('div', { class: 'dlmeta' }, details(d))),
+          el('div', { class: 'dlsize' }, fail ? '' : fmtBytes(Number(h.bytes) || 0)),
+          el('div', { class: 'dltime' }, new Date(at).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' })),
+          fail ? el('div', { class: 'dlbtns' },
+            act('refresh', 'Nochmals versuchen', () => sab(`mode=retry&value=${encodeURIComponent(h.nzo_id)}`), 'Wird nochmals versucht'),
+            act('trash', 'Aus der Liste entfernen', () => sab(`mode=history&name=delete&value=${encodeURIComponent(h.nzo_id)}`), 'Aus der Liste entfernt'))
+            : el('span', { class: 'dlok', role: 'img', 'aria-label': 'Fertig', title: 'Fertig' }, icon('check'))));
       });
-      const hist = el('section', { class: 'dlsec' }, el('h3', {}, icon(filter === 'fehler' ? 'x' : 'check'), filter === 'fehler' ? 'Fehlgeschlagen' : 'Fertig'));
-      if (!groups.size) hist.append(el('div', { class: 'empty small' }, filter === 'fehler' ? 'Keine Fehler.' : 'Noch nichts fertig.'));
-      groups.forEach((nodes, day) => hist.append(el('div', { class: 'dlday' }, day), el('div', { class: 'dllist' }, nodes)));
-      box.append(hist);
-    } catch (err) { box.textContent = ''; box.append(el('div', { class: 'empty bad' }, err.message)); }
+      const more = Number(history.noofslots || 0) > limit && filter !== 'fehler';
+      box.replaceChildren(...(days.size ? [...days].map(([day, rows]) => el('section', {}, el('h3', { class: 'grouphead' }, el('span', {}, day), el('span', { class: 'n' }, String(rows.length))), el('div', { class: 'dlrows' }, rows)))
+        : [el('div', { class: 'empty' }, filter === 'fehler' ? 'Keine Fehler.' : 'Noch nichts fertig.')]),
+      ...(more ? [el('div', { class: 'dlmore' }, el('button', { class: 'btn', onclick: () => { limit += 60; draw(true); } }, 'Ältere anzeigen'))] : []));
+    } catch (err) {
+      if (!page.querySelector('.dlerror')) head.after(el('div', { class: 'dlerror bad' }, err.message));
+    } finally { busy = false; }
   };
-  await draw();
+  await draw(true);
   clearInterval(dlTimer);
-  dlTimer = setInterval(draw, 3000);
+  dlTimer = setInterval(() => draw(), 3000);
 }
 
 async function badge() {

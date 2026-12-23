@@ -1,7 +1,10 @@
 package app.heimkino.data
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -11,6 +14,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 enum class ArrKind { Movie, Series }
@@ -39,6 +43,28 @@ data class RequestItem(
     val seasons: Int = 0,
     /** Partly there (series with some episodes). */
     val partial: Boolean = false,
+) {
+    /** Season numbers without the specials. */
+    val seasonNumbers: List<Int>
+        get() = (raw["seasons"] as? JsonArray)?.mapNotNull { it.jsonObject["seasonNumber"]?.jsonPrimitive?.intOrNull }?.filter { it > 0 }?.sorted().orEmpty()
+}
+
+@Serializable
+data class QualityProfile(val id: Int = 0, val name: String = "")
+
+@Serializable
+data class RootFolder(val path: String = "", val free: Long = 0)
+
+@Serializable
+data class RequestChoice(val profile: Int = 0, val root: String = "")
+
+/** What can be chosen for a request, and what is chosen when nobody changes it. */
+@Serializable
+data class RequestOptions(
+    val profiles: List<QualityProfile> = emptyList(),
+    val roots: List<RootFolder> = emptyList(),
+    val default: RequestChoice = RequestChoice(),
+    val canSetDefault: Boolean = false,
 )
 
 /**
@@ -88,27 +114,48 @@ class Arr(private val cfg: ServerConfig) {
             .reversed()
             .take(60)
 
-    suspend fun add(item: RequestItem) {
-        val k = item.kind
-        val profile = getJson(k, "/qualityprofile").jsonArray.firstOrNull()
-            ?.jsonObject?.get("id")?.jsonPrimitive?.intOrNull
-            ?: error("${name(k)} hat kein Qualitätsprofil")
-        val root = getJson(k, "/rootfolder").jsonArray.firstOrNull()
-            ?.jsonObject?.get("path")?.jsonPrimitive?.contentOrNull
-            ?: error("${name(k)} hat keinen Root-Ordner")
+    private fun optionsUrl(k: ArrKind) = "${cfg.base}/api/request-options/${if (k == ArrKind.Movie) "movie" else "series"}"
 
+    suspend fun options(k: ArrKind): RequestOptions = try {
+        Net.json.decodeFromString(RequestOptions.serializer(), Net.get(optionsUrl(k), cfg.auth))
+    } catch (e: HttpException) {
+        // Servers before 0.7.0 do not have it: ask Radarr/Sonarr directly.
+        if (e.code != 404) throw e
+        val profiles = getJson(k, "/qualityprofile").jsonArray.map { it.jsonObject }
+            .map { QualityProfile(it["id"]?.jsonPrimitive?.intOrNull ?: 0, it["name"]?.jsonPrimitive?.contentOrNull ?: "?") }
+        val roots = getJson(k, "/rootfolder").jsonArray.mapNotNull { it.jsonObject["path"]?.jsonPrimitive?.contentOrNull }.map { RootFolder(it) }
+        val p = profiles.firstOrNull { "1080" in it.name && "720" !in it.name } ?: profiles.firstOrNull() ?: error("${name(k)} hat kein Qualitätsprofil")
+        val r = roots.firstOrNull() ?: error("${name(k)} hat keinen Root-Ordner")
+        RequestOptions(profiles, roots, RequestChoice(p.id, r.path))
+    }
+
+    /** The owner's choice becomes the default for everybody. */
+    suspend fun saveDefault(k: ArrKind, choice: RequestChoice) {
+        Net.post(optionsUrl(k), Net.json.encodeToString(RequestChoice.serializer(), choice), cfg.auth)
+    }
+
+    /** [seasons]: only these seasons of a series; null for all. */
+    suspend fun add(item: RequestItem, choice: RequestChoice, seasons: Set<Int>? = null) {
+        val k = item.kind
         val body = buildJsonObject {
             item.raw.forEach { (key, value) -> put(key, value) }
-            put("qualityProfileId", profile)
-            put("rootFolderPath", root)
+            put("qualityProfileId", choice.profile)
+            put("rootFolderPath", choice.root)
             put("monitored", true)
             if (k == ArrKind.Movie) {
                 put("minimumAvailability", "released")
                 putJsonObject("addOptions") { put("searchForMovie", true) }
             } else {
                 put("seasonFolder", true)
+                if (seasons != null) putJsonArray("seasons") {
+                    (item.raw["seasons"] as? JsonArray)?.forEach { s ->
+                        val o = s.jsonObject
+                        add(JsonObject(o + ("monitored" to JsonPrimitive((o["seasonNumber"]?.jsonPrimitive?.intOrNull ?: 0) in seasons))))
+                    }
+                }
                 putJsonObject("addOptions") {
-                    put("monitor", "all")
+                    // Without "monitor" Sonarr follows the seasons in the list.
+                    if (seasons == null) put("monitor", "all")
                     put("searchForMissingEpisodes", true)
                 }
             }

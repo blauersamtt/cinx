@@ -20,7 +20,7 @@ CINX ist ein privater Medienserver für zuhause, mit App für Android, Android T
 
 - Liest dieselben Ordner wie Radarr und Sonarr, nur lesend. Keine zweite Kopie.
 - Was das Gerät kann, läuft unverändert, den Rest wandelt CINX live um (Intel Quick Sync, AMD oder CPU).
-- Anfragen wie bei Seerr, Detailseiten wie bei Plex, Profile mit PIN und Altersgrenze für Kinder, Hörbücher, Abspielen auf dem TV.
+- Anfragen wie bei Seerr mit Qualitätsprofil, Ordner und Staffeln, «Mediathek erneuern» für neue Dateien, Detailseiten wie bei Plex, Profile mit PIN und Altersgrenze für Kinder, Hörbücher, Abspielen auf dem TV.
 - Funktioniert im WLAN und unterwegs über Tailscale, ohne offenen Port.
 
 <p align="center">

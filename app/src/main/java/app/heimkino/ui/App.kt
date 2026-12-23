@@ -199,6 +199,8 @@ fun CinxNav() {
         }
     }
 
+    FoundFoldersDialog()
+
     Scaffold(
         containerColor = HK.Bg,
         bottomBar = {

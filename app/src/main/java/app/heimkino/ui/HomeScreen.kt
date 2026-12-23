@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.heimkino.data.Kind
 import app.heimkino.data.Library
+import app.heimkino.data.LibraryRefresh
 import app.heimkino.data.Media
 import app.heimkino.data.Progress
 import app.heimkino.LocalApp
@@ -61,6 +62,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -109,7 +111,8 @@ fun HomeScreen(onOpen: (String) -> Unit, onPlay: (String) -> Unit, onSearch: () 
     var filter by rememberSaveable { mutableStateOf(Filter.All) }
     var nextUp by remember { mutableStateOf<List<Media>>(emptyList()) }
 
-    LaunchedEffect(lib, reload) {
+    val libVersion by LibraryRefresh.version.collectAsState()
+    LaunchedEffect(lib, reload, libVersion) {
         error = null
         try {
             data = coroutineScope {
@@ -318,6 +321,7 @@ fun ProfileMenuButton(onProfiles: () -> Unit, onSettings: () -> Unit) {
     val cfg = rememberConfig()
     val state by app.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     var open by remember { mutableStateOf(false) }
     Box {
         Box(
@@ -364,6 +368,15 @@ fun ProfileMenuButton(onProfiles: () -> Unit, onSettings: () -> Unit) {
                 }
             }
             HorizontalDivider(color = HK.Line)
+            if (cfg.canRefresh) {
+                val refreshing by LibraryRefresh.running.collectAsState()
+                DropdownMenuItem(
+                    text = { Text(if (refreshing) "Wird erneuert …" else "Mediathek erneuern") },
+                    leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
+                    enabled = !refreshing,
+                    onClick = { open = false; startRefresh(app, context, cfg) },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(if (servers.size > 1) "Server & Einstellungen" else "Einstellungen") },
                 leadingIcon = { Icon(Icons.Rounded.Settings, null) },
@@ -419,7 +432,7 @@ private fun HeroCard(item: Media, playLabel: String, onPlay: () -> Unit, onInfo:
             .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
             .background(HK.Surface),
     ) {
-        AsyncImage(item.backdrop ?: item.poster, item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        (item.backdrop ?: item.poster)?.let { WideArt(it, HK.Surface, Modifier.fillMaxSize(), item.title) }
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(0f to Color.Transparent, 0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.92f)),

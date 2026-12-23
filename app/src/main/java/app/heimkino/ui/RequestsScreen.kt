@@ -500,7 +500,6 @@ fun RequestDetailScreen(target: ReqTarget?, onBack: () -> Unit, onOpen: (ReqTarg
     val arr = remember(cfg) { Arr(cfg) }
     val discover = remember(cfg) { Discover(cfg) }
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     if (target == null) {
         CenterMessage("Nicht mehr da", "Öffne den Titel bitte noch einmal.", "Zurück", onBack)
         return
@@ -509,7 +508,7 @@ fun RequestDetailScreen(target: ReqTarget?, onBack: () -> Unit, onOpen: (ReqTarg
     var loadError by remember(target) { mutableStateOf<String?>(null) }
     var index by remember { mutableStateOf(LibraryIndex.Empty) }
     var trailer by remember(target) { mutableStateOf<String?>(null) }
-    var busy by remember(target) { mutableStateOf(false) }
+    var asking by remember(target) { mutableStateOf(false) }
     var done by remember(target) { mutableStateOf(false) }
     var message by remember(target) { mutableStateOf<String?>(null) }
 
@@ -560,10 +559,17 @@ fun RequestDetailScreen(target: ReqTarget?, onBack: () -> Unit, onOpen: (ReqTarg
         else -> "Noch nicht angefragt"
     }
 
+    if (asking && r != null) RequestDialog(r, arr, onDismiss = { asking = false }) {
+        asking = false
+        done = true
+        message = if (cfg.hasSab) "Läuft. Sobald der Download startet, siehst du ihn unter Downloads." else "Läuft. Sobald es da ist, erscheint es in deiner Bibliothek."
+        app.scope.launch { runCatching { discover.logRequest(r, target.posterRemote ?: r.raw["remotePoster"]?.let { p -> (p as? kotlinx.serialization.json.JsonPrimitive)?.content }) } }
+    }
+
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
             Box(Modifier.heroSize(16f / 10f)) {
-                if (backdrop != null) AsyncImage(backdrop, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+                if (backdrop != null) WideArt(backdrop, HK.Bg, Modifier.matchParentSize())
                 Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(HK.Bg.copy(alpha = 0.35f), Color.Transparent, HK.Bg.copy(alpha = 0.85f), HK.Bg))))
                 IconButton(onClick = onBack, modifier = Modifier.statusBarsPadding().padding(8.dp).focusRing(RoundedCornerShape(50))) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück", tint = Color.White)
@@ -608,27 +614,15 @@ fun RequestDetailScreen(target: ReqTarget?, onBack: () -> Unit, onOpen: (ReqTarg
                     PrimaryButton(
                         when {
                             done -> "Angefragt"
-                            busy -> "Wird angefragt …"
                             requested -> "Bereits angefragt"
                             r == null && loadError == null -> "Wird geladen …"
                             else -> "Anfragen"
                         },
                         if (requested) Icons.Rounded.Check else Icons.Rounded.Add,
                         Modifier.tvInitialFocus(),
-                        enabled = r != null && !requested && !busy,
+                        enabled = r != null && !requested,
                     ) {
-                        val req = r ?: return@PrimaryButton
-                        busy = true
-                        scope.launch {
-                            runCatching { arr.add(req) }
-                                .onSuccess {
-                                    done = true
-                                    message = if (cfg.hasSab) "Läuft. Sobald der Download startet, siehst du ihn unter Downloads." else "Läuft. Sobald es da ist, erscheint es in deiner Bibliothek."
-                                    app.scope.launch { runCatching { discover.logRequest(req, target.posterRemote ?: req.raw["remotePoster"]?.let { p -> (p as? kotlinx.serialization.json.JsonPrimitive)?.content }) } }
-                                }
-                                .onFailure { message = "Fehler: ${it.message}" }
-                            busy = false
-                        }
+                        asking = true
                     }
                 }
                 trailer?.let { yt ->

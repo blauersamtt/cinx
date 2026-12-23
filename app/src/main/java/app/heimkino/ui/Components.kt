@@ -40,6 +40,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.animation.core.animateFloatAsState
@@ -339,6 +341,35 @@ fun Modifier.heroSize(ratio: Float): Modifier = composed {
     val screen = rememberScreenDp()
     if (screen.width > screen.height) fillMaxWidth().height(screen.height * 0.55f)
     else fillMaxWidth().aspectRatio(ratio)
+}
+
+/**
+ * A 16:9 picture as a header. Where the header is much wider than the picture (TV, tablet), it stands whole on the
+ * right and fades to the left into a blurred copy, so no heads are cut off. Otherwise it fills the box, upper part first.
+ */
+@Composable
+fun WideArt(url: String, fade: Color, modifier: Modifier = Modifier, description: String? = null) {
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.clip(androidx.compose.ui.graphics.RectangleShape)) {
+        val upper = androidx.compose.ui.BiasAlignment(0f, -0.6f)
+        if (maxWidth / maxHeight < 1.95f) {
+            AsyncImage(url, description, contentScale = ContentScale.Crop, alignment = upper, modifier = Modifier.fillMaxSize())
+        } else {
+            AsyncImage(url, null, contentScale = ContentScale.Crop, alpha = 0.35f, modifier = Modifier.fillMaxSize().blur(40.dp))
+            Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().aspectRatio(16f / 9f)) {
+                AsyncImage(
+                    url, description, contentScale = ContentScale.Crop, alignment = upper,
+                    // Fade the picture itself, so the blurred copy shows through.
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.35f to Color.Black), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                        },
+                )
+            }
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to fade.copy(alpha = 0.6f), 0.5f to Color.Transparent)))
+        }
+    }
 }
 
 /** On a TV the main button of a screen gets the focus right away, so the remote works without a first "wake" press. */

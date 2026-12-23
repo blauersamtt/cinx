@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
 
-const VERSION = '0.6.7';
+const VERSION = '0.7.0';
 const env = (k, d = '') => (process.env[k] ?? (k === 'CINX_TOKEN' ? process.env.HEIMKINO_TOKEN : undefined) ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
@@ -61,7 +61,7 @@ function loadSettings() {
   const defaults = { token: '', radarrUrl: '', radarrKey: '', sonarrUrl: '', sonarrKey: '', sabUrl: '', sabKey: '', tmdbKey: '',
     absUrl: '', absKey: '', rmabUrl: '', rmabKey: '', prowlarrUrl: '', prowlarrKey: '',
     pathMap: [], autoMap: [], hwaccel: 'auto', maxHeight: 1080, adminHash: '', secret: '', users: [], devices: [],
-    speakers: [], speakerBase: '' };
+    speakers: [], speakerBase: '', requestDefaults: {} };
   s = { ...defaults, ...s };
   for (const [k, name] of Object.entries(ENV_KEYS)) {
     const v = env(name);
@@ -1951,6 +1951,145 @@ async function library() {
   return data;
 }
 
+// ---------------------------------------------------------------- refresh the library ("Mediathek erneuern")
+// Radarr and Sonarr own the library. A refresh lets them import finished downloads and look through their folders
+// again. Folders they do not know yet ("unmapped") are looked up by name and offered for adding, never added silently.
+
+const SCAN = { running: false, step: '', startedAt: 0, finishedAt: 0, error: '', added: null, folders: [] };
+const scanView = () => ({ ...SCAN, folders: SCAN.folders.map(({ raw, ...f }) => f) });
+const SCAN_SKIP = /^[.@#$]|^(lost\+found|recycle(d|r)?|trash|extras?|temp|tmp|incomplete)$/i;
+const plain = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/ß/g, 'ss').replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '');
+
+/** "Der Kater mit Hut (2026) {tmdb-123}" -> { title, year, id } */
+function parseFolder(name) {
+  const id = /\b(?:tmdb|tmdbid|tvdb|tvdbid)[-=](\d+)/i.exec(name);
+  const s = name.replace(/[[{][^\]}]*[\]}]/g, ' ').replace(/[._]/g, ' ').replace(/\s+/g, ' ').trim();
+  const y = /^(.+?)[\s(]+((?:19|20)\d{2})\b/.exec(s);
+  return { title: (y ? y[1] : s).replace(/[\s(-]+$/, ''), year: y ? Number(y[2]) : null, id: id ? Number(id[1]) : null };
+}
+
+async function arrPost(kind, apiPath, body) {
+  const r = await request(S[`${kind}Url`] + apiPath, { method: 'POST', timeout: 60000, body: JSON.stringify(body),
+    headers: { 'X-Api-Key': S[`${kind}Key`], Accept: 'application/json', 'Content-Type': 'application/json' } });
+  const text = r.body.toString('utf8');
+  if (r.status >= 300) {
+    let msg = '';
+    try { const j = JSON.parse(text); msg = (Array.isArray(j) ? j[0]?.errorMessage : j.message) || ''; } catch { /* no JSON */ }
+    throw new HttpError(502, `${kind === 'radarr' ? 'Radarr' : 'Sonarr'}: ${msg || `Antwort ${r.status}`}`);
+  }
+  return JSON.parse(text || '{}');
+}
+
+/** Runs a Radarr/Sonarr command and waits until it is through. */
+async function arrCommand(kind, name, limit = 20 * 60_000) {
+  const until = Date.now() + limit;
+  let c = await arrPost(kind, '/api/v3/command', { name });
+  while (!['completed', 'failed', 'aborted', 'cancelled', 'orphaned'].includes(c.status)) {
+    if (Date.now() > until) throw new HttpError(504, 'Das Einlesen dauert ungewöhnlich lange. Es läuft im Hintergrund weiter.');
+    await new Promise((ok) => setTimeout(ok, 1500));
+    c = await arrJson(kind, `/api/v3/command/${c.id}`);
+  }
+  if (c.status !== 'completed') throw new HttpError(502, `${kind === 'radarr' ? 'Radarr' : 'Sonarr'} konnte die Ordner nicht einlesen.`);
+}
+
+async function countFiles() {
+  const [ms, ss] = await Promise.all([
+    has.radarr() ? arrJson('radarr', '/api/v3/movie') : [],
+    has.sonarr() ? arrJson('sonarr', '/api/v3/series') : [],
+  ]);
+  return { movies: ms.filter((m) => m.hasFile).length, episodes: ss.reduce((a, s) => a + (s.statistics?.episodeFileCount || 0), 0), ms, ss };
+}
+
+/** Folders inside the media folders that Radarr/Sonarr do not know, with the title they probably are. */
+async function newFolders(kind, known) {
+  const svc = kind === 'movie' ? 'radarr' : 'sonarr';
+  const roots = await arrJson(svc, '/api/v3/rootfolder');
+  const list = roots.flatMap((r) => r.unmappedFolders || []).filter((f) => f.path && f.name && !SCAN_SKIP.test(f.name)).slice(0, 40);
+  const idOf = (x) => (kind === 'movie' ? x.tmdbId : x.tvdbId);
+  const have = new Set(known.map(idOf));
+  const out = [];
+  for (const f of list) {
+    const p = parseFolder(f.name);
+    const term = p.id ? `${kind === 'movie' ? 'tmdb' : 'tvdb'}:${p.id}` : `${p.title}${p.year ? ` ${p.year}` : ''}`;
+    const hits = await arrJson(svc, `/api/v3/${kind}/lookup?term=${encodeURIComponent(term)}`).catch(() => []);
+    const names = (h) => [h.title, h.originalTitle, ...(h.alternateTitles || []).map((a) => a.title)].map(plain);
+    const exact = hits.find((h) => (p.id ? idOf(h) === p.id : names(h).includes(plain(p.title)) && (!p.year || h.year === p.year)));
+    const hit = exact || hits[0];
+    if (hit && have.has(idOf(hit))) continue; // a second folder of something that is already there
+    const poster = hit && (hit.remotePoster || (hit.images || []).find((i) => i.coverType === 'poster')?.remoteUrl);
+    out.push({ key: crypto.createHash('sha1').update(`${kind}:${f.path}`).digest('hex').slice(0, 16), kind, name: f.name, path: f.path,
+      title: hit?.title || '', year: hit?.year || null, sure: !!exact && !!(p.year || p.id), poster: poster || null, raw: hit || null });
+  }
+  return out;
+}
+
+async function refreshLibrary(by) {
+  if (SCAN.running) return;
+  if (!has.radarr() && !has.sonarr()) throw new HttpError(503, 'Radarr und Sonarr sind noch nicht eingerichtet.');
+  Object.assign(SCAN, { running: true, step: 'Fertige Downloads übernehmen', startedAt: Date.now(), error: '', added: null, folders: [] });
+  log(`Mediathek wird erneuert (${by})`);
+  try {
+    const before = await countFiles();
+    const each = async (fn) => {
+      const r = await Promise.allSettled([has.radarr() && fn('radarr'), has.sonarr() && fn('sonarr')].filter(Boolean));
+      const bad = r.find((x) => x.status === 'rejected');
+      if (bad) throw bad.reason;
+    };
+    // Needs a download client; without one Radarr/Sonarr may refuse, which is no reason to stop.
+    await each((k) => arrCommand(k, 'RefreshMonitoredDownloads', 60_000)).catch(() => {});
+    SCAN.step = 'Ordner durchsuchen';
+    await each((k) => arrCommand(k, k === 'radarr' ? 'RescanMovie' : 'RescanSeries'));
+    SCAN.step = 'Neue Ordner erkennen';
+    dirIndex = null; fileCache.clear(); libStats = null;
+    const after = await countFiles();
+    SCAN.added = { movies: Math.max(0, after.movies - before.movies), episodes: Math.max(0, after.episodes - before.episodes) };
+    if (has.radarr()) SCAN.folders.push(...await newFolders('movie', after.ms));
+    if (has.sonarr()) SCAN.folders.push(...await newFolders('series', after.ss));
+    log(`Mediathek erneuert: ${SCAN.added.movies} neue Filme, ${SCAN.added.episodes} neue Folgen, ${SCAN.folders.length} unbekannte Ordner`);
+  } catch (e) {
+    SCAN.error = e.message;
+    log(`Mediathek erneuern: ${e.message}`);
+  } finally {
+    Object.assign(SCAN, { running: false, step: '', finishedAt: Date.now() });
+  }
+}
+
+/** Adds folders the refresh found. Only what is in SCAN.folders, so no path comes from the client. */
+async function adoptFolders(keys, by) {
+  const done = []; const failed = [];
+  for (const f of SCAN.folders.filter((x) => keys.includes(x.key) && x.raw)) {
+    const svc = f.kind === 'movie' ? 'radarr' : 'sonarr';
+    try {
+      const { profile } = await requestOptions(f.kind).then((o) => o.default);
+      const { id, folder, rootFolderPath, ...raw } = f.raw;
+      await arrPost(svc, `/api/v3/${f.kind}`, { ...raw, path: f.path, qualityProfileId: profile, monitored: true,
+        ...(f.kind === 'movie' ? { minimumAvailability: 'released', addOptions: { searchForMovie: false } }
+          : { seasonFolder: true, addOptions: { monitor: 'existing', searchForMissingEpisodes: false } }) });
+      done.push(f.key);
+      log(`Zur Mediathek hinzugefügt: ${f.title} (${by})`);
+    } catch (e) { failed.push({ key: f.key, title: f.title, error: e.message }); }
+  }
+  SCAN.folders = SCAN.folders.filter((x) => !done.includes(x.key));
+  libStats = null; dirIndex = null;
+  return { done: done.length, failed };
+}
+
+// ---------------------------------------------------------------- choices for a request: quality profile and folder
+
+/** Default: what the owner saved, else a 1080p profile (not "720p/1080p"), else the first one. */
+async function requestOptions(kind) {
+  const svc = kind === 'movie' ? 'radarr' : 'sonarr';
+  const [profiles, roots] = await Promise.all([arrJson(svc, '/api/v3/qualityprofile'), arrJson(svc, '/api/v3/rootfolder')]);
+  const name = svc === 'radarr' ? 'Radarr' : 'Sonarr';
+  if (!profiles.length) throw new HttpError(409, `In ${name} fehlt ein Qualitätsprofil.`);
+  if (!roots.length) throw new HttpError(409, `In ${name} ist noch kein Medienordner (Root Folder) eingerichtet.`);
+  const saved = S.requestDefaults?.[kind] || {};
+  const p = profiles.find((x) => x.id === saved.profile) || profiles.find((x) => /1080/.test(x.name) && !/720/.test(x.name)) || profiles[0];
+  const r = roots.find((x) => x.path === saved.root) || roots[0];
+  return { profiles: profiles.map((x) => ({ id: x.id, name: x.name })), roots: roots.map((x) => ({ path: x.path, free: x.freeSpace || 0 })),
+    default: { profile: p.id, root: r.path } };
+}
+
 async function statusView() {
   let work = null;
   try { const st = await fsp.statfs(BOOT.workDir); work = { free: st.bavail * st.bsize, total: st.blocks * st.bsize }; } catch { /* older node */ }
@@ -2241,7 +2380,7 @@ async function handle(req, res) {
   }
 
   // Everything that shows or plays content needs a profile (images do not).
-  const needsUser = /^\/(api\/progress|api\/watchlist|api\/requests|api\/info|stream|webstream|hls|probe|subs|meta|trailer|sab|discover|abs(?!\/(cover|author-image)\/)|rmab(?!\/image$)|prowlarr)(\/|$)/.test(p)
+  const needsUser = /^\/(api\/progress|api\/watchlist|api\/requests|api\/request-options|api\/library|api\/info|stream|webstream|hls|probe|subs|meta|trailer|sab|discover|abs(?!\/(cover|author-image)\/)|rmab(?!\/image$)|prowlarr)(\/|$)/.test(p)
     || (/^\/(radarr|sonarr)\//.test(p) && !/^\/(radarr|sonarr)\/(MediaCover|api\/v3\/mediacover)\//i.test(p));
   if (needsUser && !user) return send(res, 428, { error: 'Bitte Profil wählen', profileRequired: true });
   const mayRequest = !!(user && (user.owner || user.canRequest));
@@ -2279,6 +2418,35 @@ async function handle(req, res) {
     WATCHLIST.save();
     return send(res, 200, { ok: true });
   }
+  // ---- refresh the library, and the choices for a request
+  if (p === '/api/library/refresh' && req.method === 'GET') {
+    if (!mayRequest) throw new HttpError(403, 'Für dieses Profil nicht erlaubt');
+    return send(res, 200, scanView());
+  }
+  if (p === '/api/library/refresh' && req.method === 'POST') {
+    if (!mayRequest) throw new HttpError(403, 'Für dieses Profil nicht erlaubt');
+    if (!has.radarr() && !has.sonarr()) throw new HttpError(503, 'Radarr und Sonarr sind noch nicht eingerichtet.');
+    refreshLibrary(user.name);
+    return send(res, 202, scanView());
+  }
+  if (p === '/api/library/adopt' && req.method === 'POST') {
+    if (!mayRequest) throw new HttpError(403, 'Für dieses Profil nicht erlaubt');
+    const b = await readJson(req);
+    return send(res, 200, await adoptFolders(Array.isArray(b.keys) ? b.keys.map(String) : [], user.name));
+  }
+  if ((m = /^\/api\/request-options\/(movie|series)$/.exec(p))) {
+    if (!mayRequest) throw new HttpError(403, 'Anfragen sind für dieses Profil nicht erlaubt');
+    if (req.method === 'POST') {
+      if (role !== 'admin' && !user.owner) throw new HttpError(403, 'Den Standard legt fest, wer den Server betreibt.');
+      const b = await readJson(req);
+      const o = await requestOptions(m[1]);
+      if (!o.profiles.some((x) => x.id === b.profile) || !o.roots.some((x) => x.path === b.root)) throw new HttpError(400, 'Ungültige Auswahl');
+      S.requestDefaults = { ...S.requestDefaults, [m[1]]: { profile: b.profile, root: b.root } };
+      saveSettings();
+    }
+    return send(res, 200, { ...await requestOptions(m[1]), canSetDefault: role === 'admin' || !!user.owner });
+  }
+
   // ---- request log ("Letzte Anfragen"): the apps add a line after Radarr/Sonarr accepted a title
   if (p === '/api/requests' && req.method === 'GET') {
     return send(res, 200, REQUESTS.data.slice(-60).reverse().map((x) => ({ ...x, user: publicUser(userById(x.userId)) || { name: 'Gelöschtes Profil' } })));

@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import app.heimkino.LocalApp
 import app.heimkino.data.Kind
 import app.heimkino.data.Library
+import app.heimkino.data.LibraryRefresh
 import app.heimkino.data.Media
 import app.heimkino.rememberConfig
 import app.heimkino.rememberProgress
@@ -83,7 +85,8 @@ fun LibraryScreen(kind: Kind, onOpen: (String) -> Unit, onBack: (() -> Unit)?) {
     var seen by rememberSaveable(kind) { mutableStateOf(LibSeen.All) }
     var genre by rememberSaveable(kind) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(lib, kind) {
+    val version by LibraryRefresh.version.collectAsState()
+    LaunchedEffect(lib, kind, version) {
         error = null
         runCatching { if (kind == Kind.Movie) lib.movies() else lib.series() }
             .onSuccess { all = it }
@@ -147,6 +150,8 @@ fun LibraryScreen(kind: Kind, onOpen: (String) -> Unit, onBack: (() -> Unit)?) {
                     )
                     Spacer(Modifier.width(12.dp))
                     if (list != null) Text(if (count == list.size) "$count" else "$count von ${list.size}", color = HK.Muted, style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.weight(1f))
+                    RefreshButton()
                 }
                 Spacer(Modifier.height(if (tv) 10.dp else 6.dp))
                 // Genre and order: two quiet menus, like the web.
