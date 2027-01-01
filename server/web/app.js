@@ -588,7 +588,7 @@ function heroBlock(item) {
     el('div', { class: 'info' },
       item.logo ? el('img', { class: 'logoimg', src: item.logo, alt: item.title, onerror: (e) => e.target.replaceWith(el('h1', {}, item.title)) }) : el('h1', {}, item.title),
       meta(item),
-      el('p', {}, item.overview),
+      localText(el('p', {}, item.overview), item),
       el('div', { class: 'actions' },
         el('button', { class: 'btn primary', onclick: () => (item.kind === 'series' ? playSeries(item) : play(item)) },
           lbl('play', p && !p.watched && p.pos > 60 ? 'Fortsetzen' : 'Abspielen')),
@@ -740,29 +740,80 @@ function facts(rows) {
   return box;
 }
 
-function overviewBlock(text) {
-  if (!text) return null;
+// Descriptions in the language of this browser. Radarr/Sonarr often only have English ones; the server knows the rest
+// (it reads the browser's language from the request). Until the answer is there, or if there is none, the original stays.
+const textCache = new Map();
+function fetchText(path) {
+  if (!textCache.has(path)) textCache.set(path, api(`/text/${path}`).catch(() => { textCache.delete(path); return null; }));
+  return textCache.get(path);
+}
+function localText(p, item) {
+  fetchText(`${item.kind}/${item.id}`).then((t) => { if (t?.overview) { p.textContent = t.overview; p.lang = t.lang; if (t.source === 'Wikipedia') p.title = 'Text: Wikipedia, CC BY-SA'; } });
+  return p;
+}
+function overviewBlock(text, path) {
+  if (!text && !path) return null;
   const p = el('p', {}, text);
   const box = el('div', { class: 'overview clamp' }, p);
   const more = el('button', { class: 'linkbtn hidden', onclick: () => { box.classList.toggle('clamp'); more.textContent = box.classList.contains('clamp') ? 'Mehr' : 'Weniger'; } }, 'Mehr');
   box.append(more);
-  requestAnimationFrame(() => { if (p.scrollHeight > p.clientHeight + 4) more.classList.remove('hidden'); });
+  const measure = () => requestAnimationFrame(() => more.classList.toggle('hidden', box.classList.contains('clamp') && p.scrollHeight <= p.clientHeight + 4));
+  measure();
+  if (path) {
+    fetchText(path).then((t) => {
+      if (!t?.overview) return;
+      p.textContent = t.overview;
+      p.lang = t.lang;
+      if (t.source === 'Wikipedia') box.append(el('div', { class: 'muted small' }, 'Text: Wikipedia, CC BY-SA'));
+      measure();
+    });
+  }
   return box;
 }
 
 function castSection(m) {
   const people = [
-    ...(m.directors || []).map((n) => ({ name: n, role: 'Regie' })),
-    ...(m.creators || []).map((n) => ({ name: n, role: 'Idee' })),
-    ...(m.writers || []).map((n) => ({ name: n, role: 'Drehbuch' })),
+    ...(m.crew || []),
     ...(m.cast || []).map((c) => ({ ...c, role: c.voice ? `${c.role} (Stimme)` : c.role })),
   ];
   if (!people.length) return null;
   return el('section', { class: 'dsec' }, el('h3', {}, ...rowTitle('Besetzung & Crew')),
-    el('div', { class: 'cast' }, people.slice(0, 40).map((c) => el('div', { class: 'person' },
+    el('div', { class: 'cast' }, people.slice(0, 50).map((c) => el(c.id ? 'a' : 'div', { class: 'person', ...(c.id ? { href: personHref(c.id) } : {}) },
       el('div', { class: 'photo', style: bg(remote(c.photo)) }, c.photo ? null : initial(c.name)),
       el('b', {}, c.name), el('span', { class: 'muted' }, c.role || ''), c.guest ? el('span', { class: 'guest' }, 'Gast') : null))),
     m.source ? el('div', { class: 'muted small', style: { marginTop: '6px' } }, `Daten: ${m.source}`) : null);
+}
+
+const personHref = (id) => `#/person/${id.replace(':', '/')}`;
+/** Profile of an actor or a director: life, what the library has with them, and what could be requested. */
+async function renderPerson(src, id) {
+  await loadLibrary();
+  const h = location.hash;
+  const v = view();
+  v.textContent = '';
+  v.append(el('div', { class: 'page' }, el('div', { class: 'empty' }, 'Lädt …')));
+  const [p, idx] = await Promise.all([api(`/person/${src}/${id}`), state.info.user?.canRequest ? libraryIndex().catch(() => null) : null]);
+  if (location.hash !== h) return;
+  const birth = p.birthday?.length === 10 ? new Date(p.birthday) : null;
+  const end = p.deathday?.length === 10 ? new Date(p.deathday) : p.deathday ? null : new Date();
+  const years = birth && end ? end.getFullYear() - birth.getFullYear() - (end.getMonth() * 100 + end.getDate() < birth.getMonth() * 100 + birth.getDate() ? 1 : 0) : 0;
+  const day = (d) => (d?.length === 10 ? fmtDate(d) : d || '');
+  const bio = overviewBlock(p.bio);
+  if (bio && p.source?.includes('Wikipedia')) bio.append(el('div', { class: 'muted small' }, 'Text: Wikipedia, CC BY-SA'));
+  const lib = p.library.map((x) => ({ x, item: (x.kind === 'movie' ? state.movies : state.series).find((i) => i.id === x.id) })).filter((o) => o.item);
+  const roles = new Map(lib.map((o) => [o.item.key, o.x.role]));
+  const row = (title, tiles) => (tiles.length ? el('section', { class: 'dsec' }, el('h3', {}, title), el('div', { class: 'scroller flush' }, tiles)) : null);
+  const withRole = (r) => { const t = discoverTile(r, idx); const sub = t.querySelector('.s'); if (sub && r.role) sub.textContent = [r.year, r.role].filter(Boolean).join(' · '); return t; };
+  v.textContent = '';
+  put(v, el('div', { class: 'detail persondetail' },
+    el('div', { class: 'dhead' },
+      el('div', { class: 'dposter', style: bg(remote(p.photo)) }, p.photo ? null : el('span', { class: 'initial' }, initial(p.name))),
+      el('div', { class: 'dinfo' }, el('h1', {}, p.name), bio || el('p', { class: 'muted' }, 'Zu dieser Person gibt es noch keine Beschreibung.'),
+        facts([['Geboren', [day(p.birthday), years && !p.deathday ? `${years} Jahre` : ''].filter(Boolean).join(' · ')], ['Geburtsort', p.place],
+          ['Gestorben', p.deathday ? [day(p.deathday), years ? `${years} Jahre` : ''].filter(Boolean).join(' · ') : ''], ['Daten', p.source]]))),
+    row('In deiner Mediathek', lib.map((o) => tile(o.item, { sub: roles.get(o.item.key) || String(o.item.year || '') }))),
+    idx ? row('Vorschläge zum Anfragen', p.more.map(withRole)) : null,
+    lib.length || (idx && p.more.length) ? null : el('div', { class: 'dsec muted' }, 'Keine weiteren Titel gefunden.')));
 }
 
 function detailShell(item, { poster, wide = false, backdrop }) {
@@ -890,7 +941,7 @@ async function renderMovie(id) {
       item.tech?.hdr ? el('span', { class: 'chip' }, item.tech.hdr) : null),
     scoreRow(item.scores),
     actions,
-    overviewBlock(item.overview),
+    overviewBlock(item.overview, `movie/${id}`),
     metaBox,
     facts([['Video', picks.video], ['Ton', picks.audio], ['Untertitel', picks.subs], ['Datei', item.tech?.size]]));
   const v = view();
@@ -946,7 +997,7 @@ async function renderSeries(id) {
       s.ended ? el('span', { class: 'chip' }, 'Abgeschlossen') : s.status === 'continuing' ? el('span', { class: 'chip' }, 'Läuft noch') : null),
     scoreRow(item.scores),
     actions,
-    overviewBlock(item.overview),
+    overviewBlock(item.overview, `series/${id}`),
     metaBox);
   const v = view();
   v.textContent = '';
@@ -965,7 +1016,13 @@ async function renderSeries(id) {
         sn === 0 ? 'Specials' : `Staffel ${sn}`));
     });
     list.textContent = '';
-    eps.filter((e) => e.season === season).forEach((e) => list.append(episodeRow(e)));
+    const rows = eps.filter((e) => e.season === season).map((e) => [e, episodeRow(e)]);
+    rows.forEach(([, r]) => list.append(r));
+    fetchText(`season/${id}/${season}`).then((t) => rows.forEach(([e, r]) => {
+      const x = t?.episodes?.[e.episode];
+      if (x?.title) r.querySelector('b').textContent = `${e.episode}. ${x.title}`;
+      if (x?.overview) r.querySelector('.eptext p').textContent = x.overview;
+    }));
     trailerHero(root, actions, 'series', id, season > 0 ? season : 0);
   };
   draw();
@@ -1025,7 +1082,7 @@ async function renderEpisode(id) {
       item.tech?.res ? el('span', { class: 'chip' }, item.tech.res) : null),
     scoreRow([]),
     item.playable ? playButtons(item, choice) : el('div', { class: 'status muted' }, 'Diese Folge ist noch nicht heruntergeladen.'),
-    overviewBlock(item.overview),
+    overviewBlock(item.overview, `episode/${id}`),
     metaBox,
     picks ? facts([['Video', picks.video], ['Ton', picks.audio], ['Untertitel', picks.subs], ['Datei', item.tech?.size]]) : null);
   const v = view();
@@ -1730,6 +1787,7 @@ async function askRequest(r, onDone) {
   go.focus();
 }
 
+const textPath = (r) => (r.tmdbId ? `tmdb-${r.kind === 'movie' ? 'movie' : 'tv'}/${r.tmdbId}` : `tvdb/${r.tvdbId}`);
 async function renderTitle(kind, id) {
   await loadLibrary();
   const h = `#/titel/${kind}/${id}`;
@@ -1764,21 +1822,20 @@ async function renderTitle(kind, id) {
       seasons ? el('span', {}, seasons === 1 ? '1 Staffel' : `${seasons} Staffeln`) : null),
     scoreRow(scores(o.ratings)),
     actions, status,
-    overviewBlock(r.overview || seed.overview || 'Keine Beschreibung vorhanden.'),
+    overviewBlock(r.overview || seed.overview || 'Keine Beschreibung vorhanden.', textPath(r)),
     facts([['Genre', r.genres?.join(', ')], [r.kind === 'movie' ? 'Studio' : 'Sender', r.network],
       ['Erscheint', released && new Date(released) > new Date() ? fmtDate(released) : ''],
       ['Erschienen', released && new Date(released) <= new Date() ? fmtDate(released) : ''],
       ['Status', { ended: 'Beendet', continuing: 'Läuft noch', upcoming: 'Angekündigt', released: '', announced: 'Angekündigt', inCinemas: 'Im Kino' }[o.status] || '']]));
   v.textContent = '';
   v.append(root);
-  // Trailer: TMDB (if there is a key), else Radarr's YouTube id.
+  // Trailer in the browser's language, else an English one (the server asks TMDB, Radarr's trailer id and YouTube).
   const tKind = r.kind === 'movie' ? 'movie' : 'tv';
   const tId = r.tmdbId || `tvdb${r.tvdbId || 0}`;
   const tKey = `tmdb-${tKind}/${tId}/0`;
   if (!trailerCache.has(tKey)) {
-    trailerCache.set(tKey, (r.tmdbId ? api(`/trailer/tmdb/${tKind}/${r.tmdbId}`).then((x) => x.trailer).catch(() => null) : Promise.resolve(null))
-      .then((t) => t || (o.youTubeTrailerId ? { key: o.youTubeTrailerId, name: 'Trailer', lang: '' } : null))
-      .then((t) => t || api(`/trailer/search?kind=${r.kind}&q=${encodeURIComponent(r.title || '')}&year=${r.year || ''}`).then((x) => x.trailer).catch(() => null)));
+    const q = new URLSearchParams({ kind: r.kind, q: o.title || r.title || '', year: r.year || '', tmdb: r.tmdbId || '', yt: o.youTubeTrailerId || '' });
+    trailerCache.set(tKey, api(`/trailer/search?${q}`).then((x) => x.trailer).catch(() => null));
   }
   trailerHero(root, actions, `tmdb-${tKind}`, tId);
   if (r.tmdbId && (state.info.tmdb || r.kind === 'movie')) {
@@ -1818,10 +1875,12 @@ function requestSheet(r, st = { state: '' }) {
   show('modal');
   btn.focus();
   // Lists from TMDB, the watchlist and the request log carry little text: fill it in from Radarr/Sonarr.
-  if (!r.raw && !r.overview) {
-    resolveRequest(r).then((full) => {
+  if (r.raw) {
+    fetchText(textPath(r)).then((t) => { if (t?.overview && m.contains(btn)) m.querySelector('.reqtext').textContent = t.overview; });
+  } else if (!r.overview) {
+    Promise.all([resolveRequest(r), fetchText(textPath(r))]).then(([full, t]) => {
       if (!m.contains(btn)) return;
-      m.querySelector('.reqtext').textContent = full.overview || 'Keine Beschreibung vorhanden.';
+      m.querySelector('.reqtext').textContent = t?.overview || full.overview || 'Keine Beschreibung vorhanden.';
       if (!r.poster && full.poster) m.querySelector('.reqposter').style.backgroundImage = `url("${full.poster}")`;
     }).catch(() => {});
   }
@@ -2116,6 +2175,7 @@ async function route() {
     else if (section === 'film' && id) await renderMovie(id);
     else if (section === 'serie' && id) await renderSeries(id);
     else if (section === 'folge' && id) await renderEpisode(id);
+    else if (section === 'person' && /^(tmdb|tvmaze)$/.test(arg) && Number(p.split('/')[2])) await renderPerson(arg, Number(p.split('/')[2]));
     else if (section === 'titel' && /^(movie|tv|tvdb)$/.test(arg) && Number(p.split('/')[2])) await renderTitle(arg, Number(p.split('/')[2]));
     else if (section === 'entdecken' || section === 'anfragen') await renderRequests(params);
     else if (section === 'downloads') await renderDownloads();

@@ -443,15 +443,16 @@ fun InfoTable(rows: List<Pair<String, String>>, modifier: Modifier = Modifier) {
     }
 }
 
-/** Horizontal cast list with round photos; focusable so a TV remote can scroll down to it. */
+/** Horizontal cast list with round photos; a tap (or OK on the remote) opens the person's profile. */
 @Composable
-fun CastRow(cast: List<app.heimkino.data.CastMember>, horizontalPadding: Dp = 16.dp) {
+fun CastRow(cast: List<app.heimkino.data.CastMember>, horizontalPadding: Dp = 16.dp, onPerson: (String) -> Unit) {
     if (cast.isEmpty()) return
     HkLazyRow(contentPadding = PaddingValues(horizontal = horizontalPadding), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         items(cast.size) { i ->
             val c = cast[i]
             Column(
-                Modifier.width(92.dp).focusRing(RoundedCornerShape(8.dp), zoom = 1.05f).focusable().padding(4.dp),
+                Modifier.width(92.dp).focusRing(RoundedCornerShape(8.dp), zoom = 1.05f).clip(RoundedCornerShape(8.dp))
+                    .then(if (c.id.isNotBlank()) Modifier.clickable { onPerson(c.id) } else Modifier.focusable()).padding(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(Modifier.size(76.dp).clip(CircleShape).background(HK.Surface2), contentAlignment = Alignment.Center) {

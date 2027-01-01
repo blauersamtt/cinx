@@ -50,6 +50,8 @@ object Net {
             } catch (e: IllegalArgumentException) {
                 throw IOException("Ungültige Adresse: $url")
             }
+            // The server answers with descriptions and trailers in this device's language.
+            builder.header("Accept-Language", java.util.Locale.getDefault().toLanguageTag().headerSafe())
             headers.forEach { (k, v) -> builder.header(k, v) }
             if (body != null) builder.post(body.toRequestBody(jsonType))
             if (method != null) builder.method(method, null)

@@ -18,6 +18,8 @@ data class DiscoverItem(
     val poster: String? = null,
     val backdrop: String? = null,
     val rating: Double = 0.0,
+    /** On a person's page: the part they play, or "Regie". */
+    val role: String = "",
     /** The original picture address (the shown one goes through the server). */
     val posterRemote: String? = null,
 ) {
@@ -62,12 +64,26 @@ class Discover(private val cfg: ServerConfig) {
 
     private suspend fun page(path: String): List<DiscoverItem> =
         Net.json.decodeFromString(DiscoverPage.serializer(), Net.get(b + path, cfg.auth)).results
-            .map { it.copy(posterRemote = it.poster, poster = img(it.poster), backdrop = img(it.backdrop)) }
+            .map(::shown)
 
     suspend fun list(name: String): List<DiscoverItem> = page("/discover/$name")
     suspend fun similar(kind: ArrKind, tmdbId: Int): List<DiscoverItem> =
         page("/discover/similar/${if (kind == ArrKind.Movie) "movie" else "tv"}/$tmdbId")
     suspend fun radarrRecommendations(): List<DiscoverItem> = page("/discover/radarr-empfehlungen")
+
+    /** Description in the device's language, or null. */
+    suspend fun overview(kind: ArrKind, tmdbId: Int, tvdbId: Int): String? {
+        val path = when {
+            kind == ArrKind.Movie -> if (tmdbId > 0) "tmdb-movie/$tmdbId" else return null
+            tmdbId > 0 -> "tmdb-tv/$tmdbId"
+            tvdbId > 0 -> "tvdb/$tvdbId"
+            else -> return null
+        }
+        return Net.json.decodeFromString(LocalText.serializer(), Net.get("$b/text/$path", cfg.auth)).overview.takeIf { it.isNotBlank() }
+    }
+
+    /** Pictures through the own server, as in the lists. */
+    fun shown(x: DiscoverItem) = x.copy(posterRemote = x.poster, poster = img(x.poster), backdrop = img(x.backdrop))
 
     suspend fun tvdbOf(tmdbId: Int): Int? =
         Net.json.decodeFromString(TvdbAnswer.serializer(), Net.get("$b/discover/tv/$tmdbId/tvdb", cfg.auth)).tvdbId
@@ -89,16 +105,18 @@ class Discover(private val cfg: ServerConfig) {
         Net.post("$b/api/requests", body.toString(), cfg.auth)
     }
 
-    /** YouTube key of a trailer for a title that is not in the library yet. */
-    suspend fun trailer(kind: ArrKind, tmdbId: Int, title: String, year: Int): String? {
-        val k = if (kind == ArrKind.Movie) "movie" else "tv"
+    /**
+     * YouTube key of a trailer for a title that is not in the library yet, in the device's language if there is one.
+     * [known] is Radarr's (mostly English) trailer id, used when nothing better turns up.
+     */
+    suspend fun trailer(kind: ArrKind, tmdbId: Int, title: String, year: Int, known: String?): String? {
         fun key(text: String): String? =
             Regex(""""key"\s*:\s*"([A-Za-z0-9_-]{6,20})"""").find(text)?.groupValues?.get(1)
-        if (tmdbId > 0) runCatching { key(Net.get("$b/trailer/tmdb/$k/$tmdbId", cfg.auth)) }.getOrNull()?.let { return it }
         val kindParam = if (kind == ArrKind.Movie) "movie" else "series"
         return runCatching {
-            key(Net.get("$b/trailer/search?kind=$kindParam&q=${title.enc()}&year=${if (year > 0) year.toString() else ""}", cfg.auth))
-        }.getOrNull()
+            key(Net.get("$b/trailer/search?kind=$kindParam&q=${title.enc()}&year=${if (year > 0) year.toString() else ""}" +
+                (if (tmdbId > 0) "&tmdb=$tmdbId" else "") + (if (known != null) "&yt=${known.enc()}" else ""), cfg.auth))
+        }.getOrNull() ?: known
     }
 }
 

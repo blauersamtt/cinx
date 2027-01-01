@@ -14,8 +14,8 @@ android {
         applicationId = "app.heimkino"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20
-        versionName = "0.9.0"
+        versionCode = 21
+        versionName = "0.10.0"
     }
 
     // Updates only install over the old app when every APK carries the same signature. The key lives

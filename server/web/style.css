@@ -292,6 +292,15 @@ main { padding-bottom: 60px; }
 .person .photo { width: 96px; height: 96px; margin: 0 auto 6px; border-radius: 50%; background: var(--surface2) center/cover no-repeat; display: grid; place-items: center;
   font-size: 32px; font-weight: 800; color: var(--muted); }
 .person b { font-size: 13px; }
+a.person { color: inherit; text-decoration: none; border-radius: 10px; }
+a.person .photo { transition: box-shadow .15s; }
+a.person:hover .photo, a.person:focus-visible .photo { box-shadow: 0 0 0 3px var(--accent); }
+a.person:hover b { text-decoration: underline; }
+.persondetail .dhead { grid-template-columns: minmax(140px, 220px) 1fr; }
+.persondetail .dposter { display: grid; place-items: center; background-position: center 20%; }
+.persondetail .initial { font-size: 64px; font-weight: 800; color: var(--muted); }
+.persondetail .overview .muted, .detail .overview .muted { margin-top: 6px; }
+@media (max-width: 760px) { .persondetail .dhead { grid-template-columns: 1fr; } }
 .person .guest { color: var(--bernstein); font-size: 11px; }
 
 .modal { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.7); overflow-y: auto; display: flex; justify-content: center; padding: 30px 12px; }

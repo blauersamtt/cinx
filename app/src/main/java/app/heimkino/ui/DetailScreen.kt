@@ -67,9 +67,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.heimkino.LocalApp
 import app.heimkino.PlayChoice
-import app.heimkino.data.CastMember
 import app.heimkino.data.Kind
 import app.heimkino.data.Library
+import app.heimkino.data.LocalText
 import app.heimkino.data.Media
 import app.heimkino.data.Meta
 import app.heimkino.data.Probe
@@ -93,7 +93,7 @@ import java.util.Locale
  * phone in portrait), then cast & crew, the episodes of a series and similar titles. Fanart blurred behind it all.
  */
 @Composable
-fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpen: (String) -> Unit) {
+fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpen: (String) -> Unit, onPerson: (String) -> Unit) {
     val cfg = rememberConfig()
     val app = LocalApp.current
     val lib = remember(cfg.base, cfg.token, cfg.profileKey, cfg.radarr, cfg.sonarr) { Library(cfg) }
@@ -116,6 +116,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpe
                 launch { app.refreshProgress() }
                 val loaded = lib.byKey(id)
                 item = loaded
+                launch { runCatching { lib.localized(loaded) }.getOrNull()?.let { t -> if (item?.key == t.key) item = t } }
                 launch { meta = runCatching { lib.meta(loaded.kind, loaded.id) }.getOrNull() }
                 if (loaded.kind == Kind.Series) launch { episodes = lib.episodes(loaded.id, force = true) }
                 if (loaded.kind != Kind.Series && loaded.playable) launch { probe = runCatching { lib.probe(loaded.kind, loaded.id) }.getOrNull() }
@@ -163,6 +164,13 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpe
     val seasons = remember(eps) { eps.orEmpty().map { e -> e.season }.distinct() }
     val shownSeason = if (season in seasons) season else (next?.season ?: seasons.firstOrNull() ?: 1)
     val hPad = if (wide) (if (tv) 48.dp else 28.dp) else 16.dp
+
+    // Episodes of the shown season in the device's language.
+    var texts by remember(it.key) { mutableStateOf<Map<Int, LocalText>>(emptyMap()) }
+    LaunchedEffect(it.key, shownSeason, eps == null) {
+        texts = emptyMap()
+        if (it.kind == Kind.Series && eps != null) texts = runCatching { lib.seasonTexts(it.id, shownSeason) }.getOrDefault(emptyMap())
+    }
 
     Box(Modifier.fillMaxSize().background(HK.Bg)) {
         Backdrop(it.backdrop ?: it.poster)
@@ -218,15 +226,10 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpe
                 }
             }
 
-            val cast = buildList {
-                meta?.let { m -> addAll(lib.castOf(m)) }
-                meta?.directors?.forEach { d -> add(CastMember(d, "Regie", null)) }
-                meta?.writers?.take(3)?.forEach { w -> add(CastMember(w, "Drehbuch", null)) }
-                meta?.creators?.forEach { c -> add(CastMember(c, "Idee", null)) }
-            }
+            val cast = meta?.let { m -> lib.castOf(m) }.orEmpty()
             if (cast.isNotEmpty()) item {
                 SectionTitle("Besetzung & Crew", hPad)
-                CastRow(cast, hPad)
+                CastRow(cast, hPad, onPerson)
             }
 
             if (it.kind == Kind.Series) {
@@ -235,7 +238,9 @@ fun DetailScreen(id: String, onBack: () -> Unit, onPlay: (String) -> Unit, onOpe
                 } else if (eps.isNotEmpty()) {
                     item { SeasonPicker(seasons, shownSeason, hPad) { s -> season = s } }
                     items(eps.filter { e -> e.season == shownSeason }, key = { e -> e.key }) { e ->
-                        EpisodeRow(e, progress[e.key], hPad, wide) { onOpen(e.key) }
+                        val t = texts[e.episode]
+                        val shown = if (t == null) e else e.copy(title = t.title.ifBlank { e.title }, overview = t.overview.ifBlank { e.overview })
+                        EpisodeRow(shown, progress[e.key], hPad, wide) { onOpen(e.key) }
                     }
                 }
             }

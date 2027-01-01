@@ -55,7 +55,36 @@ data class SonarrEpisodeFile(val id: Int = 0, val size: Long = 0, val mediaInfo:
 
 /** GET /meta/<kind>/<id>: cast and crew (TMDB via Radarr for movies, TVmaze for series and episodes). */
 @Serializable
-data class MetaPerson(val name: String = "", val role: String = "", val photo: String? = null, val voice: Boolean = false, val guest: Boolean = false)
+data class MetaPerson(
+    val name: String = "", val role: String = "", val photo: String? = null, val voice: Boolean = false, val guest: Boolean = false,
+    /** "tmdb:6384" or "tvmaze:14245"; empty on servers before 0.8. */
+    val id: String = "",
+)
+
+/** GET /text/…: title and description in the device's language; empty when there is none. */
+@Serializable
+data class LocalText(val title: String = "", val overview: String = "", val source: String = "")
+
+@Serializable
+private data class SeasonTexts(val episodes: Map<Int, LocalText> = emptyMap())
+
+/** A title of the library someone took part in. */
+@Serializable
+data class PersonCredit(val kind: String = "movie", val id: Int = 0, val title: String = "", val role: String = "")
+
+/** GET /person/<source>/<id>: profile, what the library has with this person, and what could be requested. */
+@Serializable
+data class PersonProfile(
+    val name: String = "",
+    val photo: String = "",
+    val birthday: String = "",
+    val deathday: String = "",
+    val place: String = "",
+    val bio: String = "",
+    val source: String = "",
+    val library: List<PersonCredit> = emptyList(),
+    val more: List<DiscoverItem> = emptyList(),
+)
 
 @Serializable
 data class Meta(
@@ -68,6 +97,7 @@ data class Meta(
     val status: String? = null,
     val image: String? = null,
     val cast: List<MetaPerson> = emptyList(),
+    val crew: List<MetaPerson> = emptyList(),
 )
 
 /** GET /probe/<kind>/<id>: the streams in the file. */
@@ -204,7 +234,7 @@ data class Score(val source: ScoreSource, val text: String)
 /** "1080p · HEVC · HDR10", "Englisch, Deutsch · AC3 5.1", "Deutsch, Englisch" */
 data class Tech(val video: String, val audio: String, val subtitles: String, val sizeBytes: Long = 0)
 
-data class CastMember(val name: String, val role: String, val photo: String?, val guest: Boolean = false)
+data class CastMember(val name: String, val role: String, val photo: String?, val guest: Boolean = false, val id: String = "")
 
 /** One thing the UI shows: a movie, a series or an episode. */
 data class Media(
@@ -440,9 +470,31 @@ class Library(private val cfg: ServerConfig) {
         return get("/meta/$path/$id", Meta.serializer())
     }
 
-    fun castOf(meta: Meta): List<CastMember> = meta.cast.map { c ->
-        CastMember(c.name, c.role, c.photo?.takeIf { it.isNotBlank() }?.let { proxied(it) }, c.guest)
+    fun castOf(meta: Meta): List<CastMember> {
+        fun member(c: MetaPerson) = CastMember(c.name, c.role, c.photo?.takeIf { it.isNotBlank() }?.let { proxied(it) }, c.guest, c.id)
+        // Servers before 0.8 only send the names of the crew.
+        val crew = meta.crew.map(::member).ifEmpty {
+            meta.directors.map { CastMember(it, "Regie", null) } + meta.writers.take(3).map { CastMember(it, "Drehbuch", null) } +
+                meta.creators.map { CastMember(it, "Idee", null) }
+        }
+        return meta.cast.map(::member) + crew
     }
+
+    /** The title with its description in the device's language; unchanged when the server has none. */
+    suspend fun localized(m: Media): Media {
+        val k = when (m.kind) { Kind.Movie -> "movie"; Kind.Series -> "series"; Kind.Episode -> "episode" }
+        val t = get("/text/$k/${m.id}", LocalText.serializer())
+        return m.copy(
+            overview = t.overview.ifBlank { m.overview },
+            title = if (m.kind == Kind.Episode) t.title.ifBlank { m.title } else m.title,
+        )
+    }
+
+    /** Translated titles and descriptions of a season, by episode number. */
+    suspend fun seasonTexts(seriesId: Int, season: Int): Map<Int, LocalText> = get("/text/season/$seriesId/$season", SeasonTexts.serializer()).episodes
+
+    /** [id] as in [CastMember.id]. */
+    suspend fun person(id: String): PersonProfile = get("/person/${id.replace(':', '/')}", PersonProfile.serializer())
 
     fun proxied(remote: String) = "$b/image?u=${remote.enc()}"
 

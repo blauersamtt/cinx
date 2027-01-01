@@ -101,7 +101,7 @@ data class ReqTarget(
     val sub: String? = null,
 )
 
-private fun DiscoverItem.toTarget() = ReqTarget(
+internal fun DiscoverItem.toTarget() = ReqTarget(
     arrKind, title, year ?: 0, overview, poster, backdrop, rating, tmdbId, tvdbId, posterRemote = posterRemote,
 )
 
@@ -537,9 +537,17 @@ fun RequestDetailScreen(target: ReqTarget?, onBack: () -> Unit, onOpen: (ReqTarg
         }
     }
     val tmdbId = target.tmdbId.takeIf { it > 0 } ?: item?.tmdbId ?: 0
-    LaunchedEffect(target, tmdbId) {
-        trailer = item?.raw?.get("youTubeTrailerId")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.takeIf { it.length in 6..20 }
-            ?: discover.trailer(target.kind, tmdbId, target.title, target.year)
+    // Ask once Radarr/Sonarr have answered: their trailer id is the fallback.
+    val asked = item != null || loadError != null
+    LaunchedEffect(target, tmdbId, asked) {
+        if (!asked) return@LaunchedEffect
+        val known = item?.raw?.get("youTubeTrailerId")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.takeIf { it.length in 6..20 }
+        trailer = discover.trailer(target.kind, tmdbId, item?.title?.takeIf { it.isNotBlank() && it != "?" } ?: target.title, target.year, known)
+    }
+    val tvdbId = target.tvdbId.takeIf { it > 0 } ?: item?.tvdbId ?: 0
+    var ownText by remember(target) { mutableStateOf<String?>(null) }
+    LaunchedEffect(target, tmdbId, tvdbId) {
+        runCatching { discover.overview(target.kind, tmdbId, tvdbId) }.getOrNull()?.let { ownText = it }
     }
 
     val r = item
@@ -548,7 +556,7 @@ fun RequestDetailScreen(target: ReqTarget?, onBack: () -> Unit, onOpen: (ReqTarg
     val title = r?.title?.takeIf { it.isNotBlank() && it != "?" }?.let { if (target.title.isNotBlank()) target.title else it } ?: target.title
     val backdrop = target.backdrop ?: r?.backdrop ?: target.poster ?: r?.poster
     val year = target.year.takeIf { it > 0 } ?: r?.year ?: 0
-    val overview = target.overview.ifBlank { r?.overview.orEmpty() }
+    val overview = ownText ?: target.overview.ifBlank { r?.overview.orEmpty() }
     val rating = target.rating.takeIf { it > 0 } ?: r?.rating ?: 0.0
     val status = when {
         available && r?.partial == true -> "Teilweise da"

@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const os = require('os');
 
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const env = (k, d = '') => (process.env[k] ?? (k === 'CINX_TOKEN' ? process.env.HEIMKINO_TOKEN : undefined) ?? d).trim();
 const trimSlash = (u) => (u || '').trim().replace(/\/+$/, '');
 // The last 500 log lines are also kept for the protocol view on /admin.
@@ -749,6 +749,13 @@ function cached(key, ttl, fn) {
   return p;
 }
 
+/** Like cached(), but an answer with gaps (a source was busy) is asked for again after a minute. */
+function cachedFull(key, ttl, fn, hasGaps) {
+  const p = cached(key, ttl, fn);
+  p.then((x) => { const hit = metaCache.get(key); if (hit?.p === p && hasGaps(x)) hit.until = Math.min(hit.until, Date.now() + 60_000); }, () => {});
+  return p;
+}
+
 async function tvmaze(apiPath, hops = 0) {
   const r = await request(`https://api.tvmaze.com${apiPath}`, { headers: { 'User-Agent': `CINX/${VERSION}`, Accept: 'application/json' } });
   if ([301, 302].includes(r.status) && r.headers.location && hops < 2) {
@@ -761,21 +768,35 @@ async function tvmaze(apiPath, hops = 0) {
 }
 
 const person = (c, guest = false) => ({
-  name: c.person?.name || '', role: c.character?.name || '', photo: c.person?.image?.medium || '', voice: !!c.voice, guest,
+  name: c.person?.name || '', role: c.character?.name || '', photo: c.person?.image?.medium || '', voice: !!c.voice, guest, id: tvmazeId(c.person),
 });
+/** Crew as people that can be opened: [{name, role, photo, id}], each person once per role. */
+const crewOf = (list, role, limit = 4) => [...new Map(list.map((c) => [c.person?.id, c.person])).values()].filter((p) => p?.name).slice(0, limit)
+  .map((p) => ({ name: p.name, role, photo: p.image?.medium || '', id: tvmazeId(p) }));
+
+/** Someone who directed and wrote appears once: "Regie, Drehbuch". */
+function mergeCrew(list) {
+  const by = new Map();
+  for (const c of list) {
+    const hit = by.get(c.id || c.name);
+    if (!hit) by.set(c.id || c.name, { ...c }); else if (!hit.role.split(', ').includes(c.role)) hit.role += `, ${c.role}`;
+  }
+  return [...by.values()];
+}
 
 function seriesMeta(seriesId) {
   return cached(`series:${seriesId}`, 7 * 86400_000, async () => {
     const s = await arrJson('sonarr', `/api/v3/series/${seriesId}`);
     let show = s.tvdbId ? await tvmaze(`/lookup/shows?thetvdb=${s.tvdbId}`) : null;
     if (!show && s.imdbId) show = await tvmaze(`/lookup/shows?imdb=${s.imdbId}`);
-    if (!show) return { source: '', cast: [], directors: [], writers: [], creators: [] };
+    if (!show) return { source: '', cast: [], directors: [], writers: [], creators: [], crew: [] };
     const [cast, crew] = await Promise.all([tvmaze(`/shows/${show.id}/cast`), tvmaze(`/shows/${show.id}/crew`)]);
     return {
       source: 'TVmaze', tvmazeId: show.id, rating: show.rating?.average || null,
       network: show.network?.name || show.webChannel?.name || '', status: show.status || '',
       creators: (crew || []).filter((c) => c.type === 'Creator').map((c) => c.person.name),
       directors: [], writers: [],
+      crew: crewOf((crew || []).filter((c) => c.type === 'Creator'), 'Idee'),
       cast: (cast || []).slice(0, 30).map((c) => person(c)),
     };
   });
@@ -785,7 +806,7 @@ function episodeMeta(episodeId) {
   return cached(`episode:${episodeId}`, 3 * 86400_000, async () => {
     const e = await arrJson('sonarr', `/api/v3/episode/${episodeId}`);
     const show = await seriesMeta(e.seriesId);
-    const empty = { source: show.source, rating: null, directors: [], writers: [], creators: show.creators || [], cast: show.cast || [] };
+    const empty = { source: show.source, rating: null, directors: [], writers: [], creators: show.creators || [], crew: show.crew || [], cast: show.cast || [] };
     if (!show.tvmazeId) return empty;
     const byNum = await tvmaze(`/shows/${show.tvmazeId}/episodebynumber?season=${e.seasonNumber}&number=${e.episodeNumber}`);
     if (!byNum) return empty;
@@ -796,7 +817,9 @@ function episodeMeta(episodeId) {
     const seen = new Set();
     return {
       ...empty, rating: full?.rating?.average || null,
-      directors: names(/director/i), writers: names(/writer|teleplay|story/i), image: full?.image?.original || full?.image?.medium || '',
+      directors: names(/director/i), writers: names(/writer|teleplay|story/i),
+      crew: mergeCrew([...crewOf(crew.filter((c) => /director/i.test(c.guestCrewType || '')), 'Regie'), ...crewOf(crew.filter((c) => /writer|teleplay|story/i.test(c.guestCrewType || '')), 'Drehbuch'), ...(show.crew || [])]),
+      image: full?.image?.original || full?.image?.medium || '',
       cast: [...show.cast, ...guests].filter((c) => { const k = `${c.name}|${c.role}`; if (seen.has(k)) return false; seen.add(k); return true; }),
     };
   });
@@ -806,14 +829,18 @@ function movieMeta(movieId) {
   return cached(`movie:${movieId}`, 3 * 86400_000, async () => {
     let credits = [];
     try { credits = await arrJson('radarr', `/api/v3/credit?movieId=${movieId}`); } catch { /* older Radarr */ }
+    const head = (c) => (c.images || []).find((i) => i.coverType === 'headshot')?.remoteUrl || '';
+    const pid = (c) => (c.personTmdbId ? `tmdb:${c.personTmdbId}` : '');
     const crew = (jobs) => [...new Set(credits.filter((c) => c.type === 'crew' && jobs.includes(c.job)).map((c) => c.personName))].slice(0, 4);
+    const WRITING = ['Screenplay', 'Writer', 'Story', 'Novel', 'Author'];
+    const people = (names, role, jobs) => names.map((n) => credits.find((c) => c.type === 'crew' && c.personName === n && jobs.includes(c.job)))
+      .map((c) => ({ name: c.personName, role, photo: head(c), id: pid(c) }));
+    const directors = crew(['Director']); const writers = crew(WRITING);
     return {
       source: 'TMDB', rating: null, creators: [],
-      directors: crew(['Director']), writers: crew(['Screenplay', 'Writer', 'Story', 'Novel', 'Author']),
-      cast: credits.filter((c) => c.type === 'cast').sort((a, b) => (a.order ?? 99) - (b.order ?? 99)).slice(0, 30).map((c) => {
-        const img = (c.images || []).find((i) => i.coverType === 'headshot');
-        return { name: c.personName, role: c.character || '', photo: img?.remoteUrl || '', voice: false, guest: false };
-      }),
+      directors, writers, crew: mergeCrew([...people(directors, 'Regie', ['Director']), ...people(writers, 'Drehbuch', WRITING)]),
+      cast: credits.filter((c) => c.type === 'cast').sort((a, b) => (a.order ?? 99) - (b.order ?? 99)).slice(0, 30)
+        .map((c) => ({ name: c.personName, role: c.character || '', photo: head(c), voice: false, guest: false, id: pid(c) })),
     };
   });
 }
@@ -840,21 +867,21 @@ async function testTmdb(key) {
   try { await tmdbGet('/configuration', {}, String(key).trim()); return { ok: true, message: 'TMDB verbunden' }; } catch (e) { return { ok: false, message: e.message }; }
 }
 
-function tmdbGenres() {
-  return cached('tmdb:genres', 7 * 86400_000, async () => {
-    const [m, t] = await Promise.all([tmdbGet('/genre/movie/list'), tmdbGet('/genre/tv/list')]);
+function tmdbGenres(lang) {
+  return cached(`tmdb:genres:${lang}`, 7 * 86400_000, async () => {
+    const [m, t] = await Promise.all([tmdbGet('/genre/movie/list', { language: langTag(lang) }), tmdbGet('/genre/tv/list', { language: langTag(lang) })]);
     return { movie: m.genres || [], tv: t.genres || [] };
   });
 }
-function similarList(kind, id) {
-  return cached(`similar:${kind}:${id}`, 86400_000, async () => {
-    const j = await tmdbGet(`/${kind}/${id}/recommendations`);
+function similarList(kind, id, lang) {
+  return cached(`similar:${kind}:${id}:${lang}`, 86400_000, async () => {
+    const j = await tmdbGet(`/${kind}/${id}/recommendations`, { language: langTag(lang) });
     return { results: (j.results || []).filter((x) => !x.adult).map((x) => tmdbItem(x, kind)).filter(Boolean) };
   });
 }
-function genreList(kind, genre, page) {
-  return cached(`genre:${kind}:${genre}:${page}`, 3600_000, async () => {
-    const j = await tmdbGet(`/discover/${kind}`, { with_genres: String(genre), sort_by: 'popularity.desc', 'vote_count.gte': '50', page: String(page) });
+function genreList(kind, genre, page, lang) {
+  return cached(`genre:${kind}:${genre}:${page}:${lang}`, 3600_000, async () => {
+    const j = await tmdbGet(`/discover/${kind}`, { language: langTag(lang), with_genres: String(genre), sort_by: 'popularity.desc', 'vote_count.gte': '50', page: String(page) });
     return { page: j.page, pages: j.total_pages, results: (j.results || []).filter((x) => !x.adult).map((x) => tmdbItem(x, kind)).filter(Boolean) };
   });
 }
@@ -871,11 +898,11 @@ function tmdbItem(x, kind) {
   return { kind: k === 'tv' ? 'series' : 'movie', tmdbId: x.id, title: x.title || x.name || '', year: Number(date.slice(0, 4)) || null, date,
     overview: x.overview || '', poster: IMG(x.poster_path, 'w342'), backdrop: IMG(x.backdrop_path, 'w1280'), rating: x.vote_average || 0, votes: x.vote_count || 0 };
 }
-function discoverList(name, page = 1) {
+function discoverList(name, page, lang) {
   const d = DISCOVER[name];
   if (!d) throw new HttpError(404, 'Unbekannte Liste');
-  return cached(`discover:${name}:${page}`, 3600_000, async () => {
-    const j = await tmdbGet(d[0], { page: String(page), ...(d[2] || {}) });
+  return cached(`discover:${name}:${page}:${lang}`, 3600_000, async () => {
+    const j = await tmdbGet(d[0], { language: langTag(lang), page: String(page), ...(d[2] || {}) });
     return { page: j.page, pages: j.total_pages, results: (j.results || []).filter((x) => !x.adult).map((x) => tmdbItem(x, d[1])).filter(Boolean) };
   });
 }
@@ -894,13 +921,18 @@ async function radarrMeta(apiPath, opts = {}) {
   return JSON.parse(r.body.toString('utf8'));
 }
 const tmdbSize = (u, size) => (u ? u.replace('/t/p/original/', `/t/p/${size}/`) : null);
-function metaItem(m) {
-  const de = (m.Translations || []).find((t) => /^de/i.test(t.Language || ''));
+/** Translation of a film: the country's main variant first (fr-FR before fr-CA). English is the service's own text. */
+function translation(m, lang) {
+  const list = m.Translations || [];
+  return list.find((t) => t.Language === langTag(lang)) || list.find((t) => langCode(t.Language) === lang) || (lang === 'en' ? { Title: m.Title, Overview: m.Overview } : null);
+}
+function metaItem(m, lang) {
+  const tr = translation(m, lang);
   const img = (type) => (m.Images || []).find((i) => i.CoverType === type)?.Url;
   const r = m.MovieRatings || m.Ratings || {};
   return {
-    kind: 'movie', tmdbId: m.TmdbId, title: de?.Title || m.Title || '', year: m.Year || null, date: m.InCinema || m.DigitalRelease || '',
-    overview: de?.Overview || m.Overview || '', poster: tmdbSize(img('Poster'), 'w342'), backdrop: tmdbSize(img('Fanart'), 'w1280'),
+    kind: 'movie', tmdbId: m.TmdbId, title: tr?.Title || m.Title || '', year: m.Year || null, date: m.InCinema || m.DigitalRelease || '',
+    overview: tr?.Overview || m.Overview || '', poster: tmdbSize(img('Poster'), 'w342'), backdrop: tmdbSize(img('Fanart'), 'w1280'),
     rating: r.Tmdb?.Value || r.Imdb?.Value || 0, votes: r.Tmdb?.Count || 0, popularity: m.Popularity || 0, imdb: r.Imdb?.Value || 0,
   };
 }
@@ -909,25 +941,28 @@ const FREE_MOVIE_LISTS = {
   'movie-popular': ['/list/imdb/popular', (a, b) => b.popularity - a.popularity],
   'movie-top': ['/list/imdb/top250', (a, b) => b.imdb - a.imdb],
 };
-function freeMovieList(name) {
+function freeMovieList(name, lang) {
   const [apiPath, order] = FREE_MOVIE_LISTS[name];
-  return cached(`free:${name}`, 6 * 3600_000, async () => {
+  return cached(`free:${name}:${lang}`, 6 * 3600_000, async () => {
     const list = await radarrMeta(apiPath);
-    return { page: 1, pages: 1, results: (Array.isArray(list) ? list : []).filter((x) => x.TmdbId).map(metaItem).sort(order).slice(0, 60) };
+    return { page: 1, pages: 1, results: (Array.isArray(list) ? list : []).filter((x) => x.TmdbId).map((x) => metaItem(x, lang)).sort(order).slice(0, 60) };
   });
 }
-function freeSimilar(tmdbId) {
-  return cached(`free:similar:${tmdbId}`, 86400_000, async () => {
+function freeSimilar(tmdbId, lang) {
+  return cached(`free:similar:${tmdbId}:${lang}`, 86400_000, async () => {
     const m = await radarrMeta(`/movie/${Number(tmdbId)}`);
     const ids = (m.Recommendations || []).map((x) => x.TmdbId).filter(Boolean).slice(0, 20);
     if (!ids.length) return { results: [] };
     const body = Buffer.from(JSON.stringify(ids));
     const list = await radarrMeta('/movie/bulk', { method: 'POST', body, headers: { 'Content-Type': 'application/json', 'Content-Length': body.length } });
-    return { results: (Array.isArray(list) ? list : []).filter((x) => x.TmdbId).map(metaItem) };
+    return { results: (Array.isArray(list) ? list : []).filter((x) => x.TmdbId).map((x) => metaItem(x, lang)) };
   });
 }
 // Series with new episodes in the next days (streaming, US, UK), one entry per show, most followed first.
 const TV_TYPES = new Set(['Scripted', 'Animation', 'Documentary', 'Reality']);
+const tvmazeItem = (s) => ({ kind: 'series', tvdbId: s.externals.thetvdb, tmdbId: null, title: s.name, year: Number((s.premiered || '').slice(0, 4)) || null,
+  date: s.premiered || '', overview: String(s.summary || '').replace(/<[^>]*>/g, '').trim(), poster: s.image?.medium || s.image?.original || null, backdrop: null,
+  rating: s.rating?.average || 0, votes: 0 });
 function freeAiring() {
   return cached('free:tv-airing', 6 * 3600_000, async () => {
     const days = [0, 1, 2, 3].map((d) => new Date(Date.now() + d * 86400_000).toISOString().slice(0, 10));
@@ -941,9 +976,7 @@ function freeAiring() {
     const results = [...shows.values()]
       .filter((s) => s.externals?.thetvdb && s.image && TV_TYPES.has(s.type))
       .sort((a, b) => (b.weight || 0) - (a.weight || 0)).slice(0, 60)
-      .map((s) => ({ kind: 'series', tvdbId: s.externals.thetvdb, tmdbId: null, title: s.name, year: Number((s.premiered || '').slice(0, 4)) || null,
-        date: s.premiered || '', overview: String(s.summary || '').replace(/<[^>]*>/g, '').trim(), poster: s.image.medium || s.image.original, backdrop: null,
-        rating: s.rating?.average || 0, votes: 0 }));
+      .map(tvmazeItem);
     return { page: 1, pages: 1, results };
   });
 }
@@ -958,8 +991,8 @@ async function radarrRecommendations() {
 }
 
 // ---------------------------------------------------------------- trailers (YouTube)
-// Movies: TMDB, then Radarr's trailer id. Series and single seasons: TMDB. Without a key or a TMDB hit: YouTube search.
-// German first, then English; real trailers before teasers. Cached for a day.
+// First a trailer in the viewer's language (TMDB, else YouTube search), then an English one (TMDB, Radarr's trailer id,
+// YouTube search). Real trailers before teasers. Cached for a day.
 
 function pickTrailer(lists) {
   const all = lists.flatMap((l) => (l?.results || []).filter((v) => v.site === 'YouTube' && v.key));
@@ -968,26 +1001,27 @@ function pickTrailer(lists) {
   return best ? { key: best.key, name: best.name, lang: best.iso_639_1 || '' } : null;
 }
 
-async function tmdbVideos(apiPath) {
-  const [de, en] = await Promise.all([
-    tmdbGet(apiPath, { language: 'de-DE' }).catch(() => null),
-    tmdbGet(apiPath, { language: 'en-US' }).catch(() => null),
-  ]);
-  return pickTrailer([de]) || pickTrailer([en]);
-}
+const tmdbVideo = async (apiPath, lang) => pickTrailer([await tmdbGet(apiPath, { language: langTag(lang) }).catch(() => null)]);
 
 // Without a TMDB key (or when TMDB has nothing): search YouTube for "<Titel> <Jahr> Trailer" and pick the best hit.
 // No account and no key; YouTube's own result page first, a public Invidious instance as fallback.
+/** How trailers are called per language: what to search for, and how a hit shows its language. Others: English only. */
+const TRAILER_WORDS = {
+  de: ['Trailer Deutsch', /\b(deutsch|german|ger)\b/], fr: ['bande annonce VF', /\b(vf|vostfr|francais|francaise|french|bande annonce)\b/],
+  es: ['tráiler español', /\b(espanol|castellano|latino|spanish)\b/], it: ['trailer italiano', /\b(italiano|ita|italian)\b/],
+  pt: ['trailer português', /\b(portugues|dublado|legendado)\b/], nl: ['trailer Nederlands', /\b(nederlands|nederlandse|dutch)\b/],
+  pl: ['zwiastun PL', /\b(zwiastun|polski|pl)\b/], tr: ['fragman Türkçe', /\b(fragman|fragmani|turkce)\b/],
+};
 const YT_ID = /^[\w-]{11}$/;
 const YT_BAD = /reaction|react|review|kritik|fan.?made|concept|parod|breakdown|explained|erklärt|recap|zusammenfassung|ending|analyse|analysis|interview|behind the scenes|making of|but in |honest trailer|pitch meeting|everything wrong|soundtrack|\bost\b|\bclip\b|szene|scene|tv spot|\bai\b|\bki\b/i;
 const fold = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
-async function ytResults(q) {
+async function ytResults(q, lang) {
   // YouTube now and then answers with a page without results: ask twice.
   for (let attempt = 0; attempt < 2; attempt++) try {
-    const u = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=de&gl=CH`;
+    const u = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=${lang}&gl=CH`;
     const r = await request(u, { timeout: 10000, headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36',
-      'Accept-Language': 'de-CH,de;q=0.9,en;q=0.6', Cookie: 'SOCS=CAI; CONSENT=YES+1' } });
+      'Accept-Language': lang === 'en' ? 'en' : `${lang},en;q=0.6`, Cookie: 'SOCS=CAI; CONSENT=YES+1' } });
     // Read the video entries straight from the page text: sturdier than parsing all of ytInitialData.
     const html = r.status === 200 ? r.body.toString('utf8') : '';
     const list = [];
@@ -1006,7 +1040,7 @@ async function ytResults(q) {
   } catch { /* fall through */ }
   for (const host of ['inv.nadeko.net', 'yewtu.be', 'invidious.nerdvpn.de']) {
     try {
-      const r = await request(`https://${host}/api/v1/search?q=${encodeURIComponent(q)}&type=video&hl=de`, { timeout: 8000, headers: { Accept: 'application/json', 'User-Agent': `CINX/${VERSION}` } });
+      const r = await request(`https://${host}/api/v1/search?q=${encodeURIComponent(q)}&type=video&hl=${lang}`, { timeout: 8000, headers: { Accept: 'application/json', 'User-Agent': `CINX/${VERSION}` } });
       if (r.status !== 200) continue;
       const j = JSON.parse(r.body.toString('utf8'));
       if (Array.isArray(j) && j.length) return j.filter((x) => x.videoId).slice(0, 25).map((x) => ({ id: x.videoId, title: x.title || '', secs: x.lengthSeconds || 0, channel: x.author || '' }));
@@ -1015,66 +1049,332 @@ async function ytResults(q) {
   return [];
 }
 
-function ytPick(list, title, year, season) {
-  const want = fold(title).split(' ').filter((w) => w.length > 1);
+/** Best hit for one of the titles (original, translated); with [lang] only videos that name this language. */
+function ytPick(list, titles, year, season, lang) {
+  const wants = titles.map((t) => fold(t).split(' ').filter((w) => w.length > 1)).filter((w) => w.length);
+  const inLang = lang ? TRAILER_WORDS[lang][1] : null;
   const score = (v) => {
     const t = fold(v.title);
     if (!YT_ID.test(v.id) || YT_BAD.test(v.title)) return -1;
     if (v.secs && (v.secs < 30 || v.secs > 360)) return -1;
     const words = new Set(t.split(' '));
-    const hit = want.filter((w) => words.has(w)).length;
-    if (!want.length || hit / want.length < 0.6) return -1;
-    if (!/trailer|teaser/.test(t)) return -1;
-    let n = 10 + (/trailer/.test(t) ? 4 : 0);
-    if (/deutsch|german|\bde\b|\bger\b/.test(t)) n += 6;
-    if (/offiziell|official/.test(t)) n += 3;
+    if (!wants.some((want) => want.filter((w) => words.has(w)).length / want.length >= 0.6)) return -1;
+    if (!/trailer|teaser|bande annonce|zwiastun|fragman/.test(t)) return -1;
+    if (inLang && !inLang.test(t)) return -1;
+    let n = 10 + (/teaser/.test(t) ? 0 : 4);
+    if (/offiziell|official|officiel|oficial|ufficiale/.test(t)) n += 3;
     if (year && t.includes(String(year))) n += 2;
-    if (season && (t.includes(`staffel ${season}`) || t.includes(`season ${season}`))) n += 8;
-    else if (season && /staffel \d|season \d/.test(t)) n -= 6;
+    if (season && (t.includes(`staffel ${season}`) || t.includes(`season ${season}`) || t.includes(`saison ${season}`))) n += 8;
+    else if (season && /(staffel|season|saison) \d/.test(t)) n -= 6;
     return n;
   };
   const best = list.map((v) => ({ v, n: score(v) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n)[0];
-  return best ? { key: best.v.id, name: best.v.title, lang: /deutsch|german/i.test(best.v.title) ? 'de' : '', source: 'YouTube-Suche' } : null;
+  return best ? { key: best.v.id, name: best.v.title, lang: lang || '', source: 'YouTube-Suche' } : null;
 }
 
-function ytTrailer(kind, title, year, season) {
-  if (!title) return Promise.resolve(null);
-  return cached(`ytsearch:${kind}:${fold(title)}:${year || ''}:${season || ''}`, 7 * 86400_000, async () => {
-    const what = season ? `${title} Staffel ${season}` : `${title}${year ? ` ${year}` : ''}`;
-    const first = await ytResults(`${what} Trailer Deutsch`);
-    const de = ytPick(first, title, year, season);
-    if (de) return de;
-    const second = await ytResults(`${season ? `${title} Season ${season}` : what} official trailer`);
+/** YouTube search in the viewer's language, or (lang 'en') the general English one. */
+function ytTrailer(titles, year, season, lang) {
+  const names = [...new Set(titles.filter(Boolean))];
+  if (!names.length || (lang !== 'en' && !TRAILER_WORDS[lang])) return Promise.resolve(null);
+  return cached(`ytsearch:${names.map(fold).join('|')}:${year || ''}:${season || ''}:${lang}`, 7 * 86400_000, async () => {
+    const title = names[0];
+    const what = season ? `${title} ${lang === 'de' ? 'Staffel' : 'Season'} ${season}` : `${title}${year ? ` ${year}` : ''}`;
+    const list = await ytResults(`${what} ${lang === 'en' ? 'official trailer' : TRAILER_WORDS[lang][0]}`, lang);
     // No answer at all (YouTube busy): fail, so the cache tries again in a few minutes instead of a week.
-    if (!first.length && !second.length) throw new Error('YouTube-Suche ohne Antwort');
-    return ytPick(second, title, year, season);
+    if (!list.length) throw new Error('YouTube-Suche ohne Antwort');
+    return ytPick(list, names, year, season, lang === 'en' ? null : lang);
   });
 }
 
-function trailerFor(kind, id, season) {
-  return cached(`trailer:${kind}:${id}:${season || ''}`, 86400_000, async () => {
+/** [paths]: TMDB video lists, the most specific first. [titles]: the translated title first. [known]: Radarr's trailer id. */
+async function findTrailer({ paths = [], titles, year, season, known, lang }) {
+  const tmdb = async (l) => {
+    if (S.tmdbKey) for (const p of paths) { const t = await tmdbVideo(p, l); if (t) return t; }
+    return null;
+  };
+  let busy = false;
+  const yt = (l) => ytTrailer(titles, year, season, l).catch((e) => { busy = true; log(`Trailer ${titles.filter(Boolean)[0]} (${l}): ${e.message}`); return null; });
+  const own = lang === 'en' ? null : await tmdb(lang) || await yt(lang);
+  const t = own || await tmdb('en') || (YT_ID.test(known || '') ? { key: known, name: 'Trailer', lang: '' } : null) || await yt('en');
+  // Nothing found because YouTube was busy: an error, so nobody remembers "no trailer" for a day.
+  if (!t && busy) throw new HttpError(503, 'YouTube-Suche ohne Antwort');
+  return t && busy ? { ...t, busy } : t;
+}
+
+function trailerFor(kind, id, season, lang) {
+  return cachedFull(`trailer:${kind}:${id}:${season || ''}:${lang}`, 86400_000, async () => {
     if (kind === 'movie') {
       const mv = await arrJson('radarr', `/api/v3/movie/${id}`);
-      if (S.tmdbKey && mv.tmdbId) {
-        const t = await tmdbVideos(`/movie/${mv.tmdbId}/videos`).catch(() => null);
-        if (t) return t;
-      }
-      return mv.youTubeTrailerId ? { key: mv.youTubeTrailerId, name: 'Trailer', lang: '' } : ytTrailer('movie', mv.title, mv.year);
+      const t = await movieText(mv.tmdbId, lang).catch(() => null);
+      return findTrailer({ paths: mv.tmdbId ? [`/movie/${mv.tmdbId}/videos`] : [], titles: [t?.title, mv.title], year: mv.year, known: mv.youTubeTrailerId, lang });
     }
     const sr = await arrJson('sonarr', `/api/v3/series/${id}`);
-    if (!S.tmdbKey) return ytTrailer('series', sr.title, sr.year, season);
-    let tmdbId = sr.tmdbId;
-    if (!tmdbId && sr.tvdbId) {
-      const f = await tmdbGet(`/find/${sr.tvdbId}`, { external_source: 'tvdb_id' }).catch(() => null);
-      tmdbId = f?.tv_results?.[0]?.id;
+    const tmdbId = await tmdbTv(sr.tvdbId, sr.tmdbId).catch(() => null);
+    const t = tmdbId ? await seriesText(sr.tvdbId, tmdbId, lang).catch(() => null) : null;
+    const paths = tmdbId ? [...(season ? [`/tv/${tmdbId}/season/${season}/videos`] : []), `/tv/${tmdbId}/videos`] : [];
+    return findTrailer({ paths, titles: [t?.title, sr.title], year: sr.year, season, lang });
+  }, (t) => t?.busy);
+}
+
+// ---------------------------------------------------------------- texts in the viewer's language
+// Radarr and Sonarr describe titles in their own language (Sonarr: always English). Each device gets the text in its
+// language: TMDB with a key; without one films from Radarr's metadata service and series from Wikipedia.
+
+const LANG_TAG = { de: 'de-DE', en: 'en-US', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', pt: 'pt-PT', zh: 'zh-CN' };
+const langTag = (lang) => LANG_TAG[lang] || lang;
+/** Language of the device: ?lang= or the browser's/app's Accept-Language; German when nothing is known. */
+function langOf(req, url) {
+  const tags = [url.searchParams.get('lang'), ...String(req.headers['accept-language'] || '').split(',').map((x) => x.split(';')[0].trim())];
+  return tags.map(langCode).find(Boolean) || 'de';
+}
+
+const cut = (text, max) => {
+  const t = String(text || '').replace(/\s+\n/g, '\n').trim();
+  if (t.length <= max) return t;
+  const part = t.slice(0, max);
+  const end = Math.max(part.lastIndexOf('. '), part.lastIndexOf('.\n'));
+  return end > max * 0.4 ? part.slice(0, end + 1) : `${part.slice(0, part.lastIndexOf(' '))} …`;
+};
+
+/** One question to Wikidata. Its normal API allows only a few calls a minute, so everything is asked for at once here. */
+async function wikidata(query, again = true) {
+  const r = await request(`https://query.wikidata.org/sparql?query=${encodeURIComponent(query)}`,
+    { headers: { Accept: 'application/sparql-results+json', 'User-Agent': `CINX/${VERSION}` }, timeout: 20000 }).catch((e) => ({ status: 599, error: e.message }));
+  if (r.status >= 300 && again) { await new Promise((ok) => setTimeout(ok, 1500)); return wikidata(query, false); }
+  if (r.status >= 300) log(`Wikidata: ${r.error || r.status}`);
+  if (r.status >= 300) throw new HttpError(502, `Wikidata antwortet mit ${r.status}`);
+  return JSON.parse(r.body.toString('utf8')).results.bindings.map((b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v.value])));
+}
+/** Short introduction of a Wikipedia article, given its address. */
+async function wikiIntro(address) {
+  const m = /^https:\/\/([a-z-]+)\.wikipedia\.org\/wiki\/(.+)$/.exec(address || '');
+  if (!m) return null;
+  const r = await request(`https://${m[1]}.wikipedia.org/api/rest_v1/page/summary/${m[2].replace(/\//g, '%2F')}`, { headers: { Accept: 'application/json', 'User-Agent': `CINX/${VERSION}` }, timeout: 12000 });
+  if (r.status === 404) return null;
+  if (r.status >= 300) throw new HttpError(502, `Wikipedia antwortet mit ${r.status}`);
+  const text = String(JSON.parse(r.body.toString('utf8')).extract || '').trim();
+  return text ? { text, lang: m[1], source: 'Wikipedia' } : null;
+}
+
+const NO_TEXT = { title: '', overview: '', lang: '', source: '' };
+function movieText(tmdbId, lang) {
+  if (!tmdbId) return Promise.resolve(NO_TEXT);
+  return cached(`text:movie:${tmdbId}:${lang}`, 7 * 86400_000, async () => {
+    if (S.tmdbKey) {
+      const m = await tmdbGet(`/movie/${tmdbId}`, { language: langTag(lang) }).catch(() => null);
+      if (m?.overview) return { title: m.title || '', overview: m.overview, lang, source: 'TMDB' };
     }
-    if (tmdbId && season) {
-      const t = await tmdbVideos(`/tv/${tmdbId}/season/${season}/videos`).catch(() => null);
-      if (t) return { ...t, season: Number(season) };
-    }
-    const t = tmdbId ? await tmdbVideos(`/tv/${tmdbId}/videos`).catch(() => null) : null;
-    return t || ytTrailer('series', sr.title, sr.year, season);
+    const m = await radarrMeta(`/movie/${Number(tmdbId)}`);
+    const t = translation(m, lang);
+    return t?.Overview ? { title: t.Title || m.Title || '', overview: t.Overview, lang, source: 'TMDB' } : { ...NO_TEXT, title: t?.Title || '' };
   });
+}
+async function tmdbTv(tvdbId, tmdbId) {
+  if (!S.tmdbKey) return null;
+  if (tmdbId) return tmdbId;
+  if (!tvdbId) return null;
+  return cached(`tmdbtv:${tvdbId}`, 7 * 86400_000, async () => (await tmdbGet(`/find/${tvdbId}`, { external_source: 'tvdb_id' })).tv_results?.[0]?.id || null);
+}
+function seriesText(tvdbId, tmdbId, lang) {
+  return cached(`text:series:${tvdbId || ''}:${tmdbId || ''}:${lang}`, 7 * 86400_000, async () => {
+    const id = await tmdbTv(tvdbId, tmdbId).catch(() => null);
+    if (id) {
+      const t = await tmdbGet(`/tv/${id}`, { language: langTag(lang) }).catch(() => null);
+      if (t?.overview) return { title: t.name || '', overview: t.overview, lang, source: 'TMDB' };
+    }
+    if (lang === 'en' || !tvdbId) return NO_TEXT; // Sonarr's own text is English already
+    const hit = (await wikidata(`SELECT ?a WHERE { ?s wdt:P4835 "${Number(tvdbId)}" . ?a schema:about ?s ; schema:isPartOf <https://${lang}.wikipedia.org/> } LIMIT 1`))[0];
+    const w = await wikiIntro(hit?.a);
+    return w ? { title: '', overview: w.text, lang, source: w.source } : NO_TEXT;
+  });
+}
+/** Titles and descriptions of a season (only with a TMDB key), by episode number. Dates guard against other numberings. */
+function seasonTexts(seriesId, season, lang) {
+  return cached(`text:season:${seriesId}:${season}:${lang}`, 86400_000, async () => {
+    if (!S.tmdbKey) return {};
+    const sr = await arrJson('sonarr', `/api/v3/series/${seriesId}`);
+    const id = await tmdbTv(sr.tvdbId, sr.tmdbId);
+    if (!id) return {};
+    const [own, j] = await Promise.all([arrJson('sonarr', `/api/v3/episode?seriesId=${seriesId}&seasonNumber=${season}`), tmdbGet(`/tv/${id}/season/${season}`, { language: langTag(lang) })]);
+    const dates = new Map(own.map((e) => [e.episodeNumber, e.airDate]));
+    const out = {};
+    for (const e of j.episodes || []) {
+      const mine = dates.get(e.episode_number);
+      if (mine && e.air_date && Math.abs(new Date(mine) - new Date(e.air_date)) > 3 * 86400_000) continue;
+      // TMDB answers "Folge 3" / "Episode 3" where there is no translated title.
+      const title = /^\S+ \d+$/.test(e.name || '') ? '' : e.name || '';
+      if (e.overview || title) out[e.episode_number] = { title, overview: e.overview || '', lang, source: 'TMDB' };
+    }
+    return out;
+  });
+}
+
+// ---------------------------------------------------------------- people: profile and what to watch with them
+// ids: "tmdb:<id>" (films, from Radarr) or "tvmaze:<id>" (series). With a TMDB key everything comes from there; without
+// one: life and films from Wikidata/Wikipedia, film details from Radarr's metadata service, series from TVmaze.
+
+const CREW_ROLE = { Director: 'Regie', Writer: 'Drehbuch', Screenplay: 'Drehbuch', Story: 'Drehbuch', Novel: 'Vorlage', Author: 'Vorlage', Creator: 'Idee' };
+const NOT_A_ROLE = /\b(self|himself|herself|themselves|selbst)\b/i;
+const tvmazeId = (p) => (p?.id ? `tvmaze:${p.id}` : '');
+/** One line per title, roles joined. */
+function mergeTitles(list) {
+  const by = new Map();
+  for (const t of list) {
+    const key = `${t.kind}:${t.tmdbId || `tvdb${t.tvdbId}`}`;
+    const hit = by.get(key);
+    if (!hit) by.set(key, t);
+    else if (t.role && !hit.role.split(', ').includes(t.role)) hit.role = hit.role ? `${hit.role}, ${t.role}` : t.role;
+  }
+  return [...by.values()].sort((a, b) => b.weight - a.weight);
+}
+
+async function tmdbPerson(id, lang) {
+  const p = await tmdbGet(`/person/${id}`, { language: langTag(lang), append_to_response: 'combined_credits' });
+  let bio = p.biography || ''; let bioLang = lang;
+  if (!bio && lang !== 'en') { bio = (await tmdbGet(`/person/${id}`, { language: 'en-US' }).catch(() => null))?.biography || ''; bioLang = 'en'; }
+  const item = (x, role) => ({ ...tmdbItem(x), role, weight: x.vote_count || 0 });
+  const usable = (x) => !x.adult && (x.media_type === 'movie' || x.media_type === 'tv');
+  const titles = [
+    ...(p.combined_credits?.cast || []).filter((x) => usable(x) && !NOT_A_ROLE.test(x.character || '') && !(x.genre_ids || []).some((g) => g === 10767 || g === 10763)).map((x) => item(x, x.character || '')),
+    ...(p.combined_credits?.crew || []).filter((x) => usable(x) && CREW_ROLE[x.job]).map((x) => item(x, CREW_ROLE[x.job])),
+  ];
+  return { name: p.name, photo: IMG(p.profile_path, 'h632') || '', birthday: p.birthday || '', deathday: p.deathday || '', place: p.place_of_birth || '',
+    bio: cut(bio, 2500), bioLang, source: 'TMDB', titles: mergeTitles(titles) };
+}
+
+/** TMDB person for a TVmaze one: same name, and the same birthday when both know it. */
+async function tmdbPersonOf(tv) {
+  const j = await tmdbGet('/search/person', { query: tv.name });
+  for (const c of (j.results || []).filter((x) => fold(x.name) === fold(tv.name)).slice(0, 3)) {
+    if (!tv.birthday) return c.id;
+    const d = await tmdbGet(`/person/${c.id}`, { language: 'en-US' }).catch(() => null);
+    if (!d?.birthday || d.birthday === tv.birthday) return c.id;
+  }
+  return null;
+}
+
+/** Library films by person, asked from the own Radarr film by film (only needed without a TMDB key). */
+function libraryCredits() {
+  return cached('people:library', 12 * 3600_000, async () => {
+    const by = new Map();
+    if (!has.radarr()) return by;
+    const movies = (await arrJson('radarr', '/api/v3/movie')).filter((m) => m.hasFile);
+    const next = movies.values();
+    await Promise.all(Array.from({ length: 6 }, async () => {
+      for (const m of next) {
+        for (const c of await arrJson('radarr', `/api/v3/credit?movieId=${m.id}`).catch(() => [])) {
+          const role = c.type === 'cast' ? c.character || '' : CREW_ROLE[c.job];
+          if (role === undefined || !c.personTmdbId) continue;
+          const e = by.get(c.personTmdbId) || { name: c.personName, photo: '', titles: [] };
+          e.photo ||= (c.images || []).find((i) => i.coverType === 'headshot')?.remoteUrl || '';
+          e.titles.push({ kind: 'movie', tmdbId: m.tmdbId, title: m.title, year: m.year || null, role, weight: 0 });
+          by.set(c.personTmdbId, e);
+        }
+      }
+    }));
+    return by;
+  });
+}
+
+/** Life dates, articles and films of a person, found by TMDB id or (same name) for a TVmaze person. */
+async function wikiPerson(tmdbId, tv, lang) {
+  const quoted = (x) => JSON.stringify(String(x));
+  const rows = await wikidata(`SELECT ?tmdb ?birth ?death ?place ?own ?en (GROUP_CONCAT(DISTINCT ?t; separator=",") AS ?films) WHERE {
+    ${tmdbId ? `?p wdt:P4985 "${tmdbId}" . BIND("${tmdbId}" AS ?tmdb)` : `?p rdfs:label ${quoted(tv.name)}@en ; wdt:P4985 ?tmdb .`}
+    OPTIONAL { ?p wdt:P569 ?birth } OPTIONAL { ?p wdt:P570 ?death }
+    OPTIONAL { ?p wdt:P19 ?pl . ?pl rdfs:label ?place . FILTER(LANG(?place) = "${lang}") }
+    OPTIONAL { ?own schema:about ?p ; schema:isPartOf <https://${lang}.wikipedia.org/> }
+    OPTIONAL { ?en schema:about ?p ; schema:isPartOf <https://en.wikipedia.org/> }
+    OPTIONAL { ?f wdt:P161|wdt:P57|wdt:P58 ?p ; wdt:P4947 ?t }
+  } GROUP BY ?tmdb ?birth ?death ?place ?own ?en LIMIT 8`);
+  for (const x of rows) for (const k of ['birth', 'death']) x[k] = /^\d{4}-\d{2}-\d{2}/.exec(x[k] || '')?.[0] || '';
+  if (tmdbId) return rows[0] || null;
+  // The same name alone is not enough: the birthday has to match, or there is only one such person and no birthday to compare.
+  const same = tv.birthday ? rows.find((x) => x.birth === tv.birthday) : null;
+  return same || (new Set(rows.map((x) => x.tmdb)).size === 1 && (!tv.birthday || !rows[0].birth) ? rows[0] : null);
+}
+async function freeFilms(ids, personId, lang) {
+  if (!ids.length) return [];
+  const body = Buffer.from(JSON.stringify(ids.slice(0, 200)));
+  const list = await radarrMeta('/movie/bulk', { method: 'POST', body, headers: { 'Content-Type': 'application/json', 'Content-Length': body.length } });
+  return (Array.isArray(list) ? list : []).filter((m) => m.TmdbId && !m.Softcore).flatMap((m) => {
+    const roles = [...(m.Credits?.Cast || []).filter((c) => c.TmdbId === personId).map((c) => c.Character || ''),
+      ...(m.Credits?.Crew || []).filter((c) => c.TmdbId === personId && CREW_ROLE[c.Job]).map((c) => CREW_ROLE[c.Job])];
+    if (roles.length && roles.every((x) => NOT_A_ROLE.test(x))) return [];
+    const it = metaItem(m, lang);
+    return (roles.length ? roles : ['']).map((role) => ({ ...it, role, weight: it.votes }));
+  });
+}
+async function freeSeries(id) {
+  const [cast, crew] = await Promise.all([tvmaze(`/people/${id}/castcredits?embed[]=show&embed[]=character`), tvmaze(`/people/${id}/crewcredits?embed=show`)]);
+  const item = (c, role) => {
+    const s = c._embedded?.show;
+    return s?.externals?.thetvdb && TV_TYPES.has(s.type) ? { ...tvmazeItem(s), role, weight: (s.weight || 0) * 60 } : null;
+  };
+  return [...(cast || []).filter((c) => !c.self).map((c) => item(c, c._embedded?.character?.name || '')),
+    ...(crew || []).filter((c) => c.type === 'Creator').map((c) => item(c, 'Idee'))].filter(Boolean);
+}
+
+async function freePerson(src, id, lang) {
+  let partial = false;
+  const soft = (what, p, empty) => p.catch((e) => { partial = true; log(`Person ${src}:${id}, ${what}: ${e.message}`); return empty; });
+  let tv = src === 'tvmaze' ? await tvmaze(`/people/${id}`) : null;
+  if (src === 'tvmaze' && !tv) throw new HttpError(404, 'Person nicht gefunden');
+  const wiki = await soft('Wikidata', wikiPerson(src === 'tmdb' ? id : 0, tv, lang), null);
+  const tmdbId = src === 'tmdb' ? id : Number(wiki?.tmdb) || 0;
+  // The own library index may take a moment on the first call: do not hold up the page for it.
+  const lib = tmdbId ? await Promise.race([libraryCredits().catch(() => null), new Promise((ok) => { setTimeout(ok, 6000, null); })]) : null;
+  const own = lib?.get(tmdbId);
+  if (tmdbId && !lib) partial = true;
+  const films = await soft('Filme', freeFilms((wiki?.films || '').split(',').map(Number).filter(Boolean), tmdbId, lang), []);
+  const article = decodeURIComponent((wiki?.en || wiki?.own || '').split('/wiki/')[1] || '').replace(/_/g, ' ').replace(/ \(.*\)$/, '');
+  const name = tv?.name || own?.name || article;
+  if (!name) throw new HttpError(404, 'Zu dieser Person ist nichts bekannt');
+  if (!tv) {
+    const hits = (await soft('TVmaze', tvmaze(`/search/people?q=${encodeURIComponent(name)}`), null) || []).map((x) => x.person);
+    tv = hits.find((x) => fold(x.name) === fold(name) && (!x.birthday || !wiki?.birth || x.birthday === wiki.birth)) || null;
+  }
+  const [bio, series] = await Promise.all([
+    soft('Wikipedia', wikiIntro(wiki?.own || wiki?.en), null),
+    tv ? soft('Serien', freeSeries(tv.id), []) : [],
+  ]);
+  // Wikidata writes "only the year is known" as 1 January.
+  const day = (d) => (d || '').replace(/-01-01$/, '');
+  return { name, photo: own?.photo || tv?.image?.original || tv?.image?.medium || '', birthday: tv?.birthday || day(wiki?.birth), deathday: tv?.deathday || day(wiki?.death), place: wiki?.place || '',
+    bio: bio?.text || '', bioLang: bio?.lang || '', source: [bio?.source, films.length || own ? 'TMDB' : '', tv ? 'TVmaze' : ''].filter(Boolean).join(', '),
+    titles: mergeTitles([...films, ...series, ...(own?.titles || [])]), partial };
+}
+
+function personOf(src, id, lang) {
+  return cachedFull(`person:${src}:${id}:${lang}:${S.tmdbKey ? 'k' : ''}`, 86400_000, async () => {
+    if (S.tmdbKey) {
+      const tid = src === 'tmdb' ? id : await tvmaze(`/people/${id}`).then((x) => (x ? tmdbPersonOf(x) : null)).catch(() => null);
+      const x = tid ? await tmdbPerson(tid, lang).catch((e) => { log(`Person ${src}:${id}: ${e.message}`); return null; }) : null;
+      if (x) return x;
+    }
+    return freePerson(src, id, lang);
+  }, (x) => x.partial);
+}
+
+/** Profile for one viewer: what the library has with this person, and (if allowed to ask) what could be requested. */
+async function personView(src, id, lang, user, mayRequest) {
+  const { titles, partial, ...p } = await personOf(src, id, lang);
+  const [movies, series] = await Promise.all([
+    has.radarr() ? arrJson('radarr', '/api/v3/movie').catch(() => []) : [],
+    has.sonarr() ? arrJson('sonarr', '/api/v3/series').catch(() => []) : [],
+  ]);
+  const byTmdb = (list) => new Map(list.filter((x) => x.tmdbId).map((x) => [x.tmdbId, x]));
+  const mv = byTmdb(movies); const st = byTmdb(series);
+  const sv = new Map(series.map((x) => [x.tvdbId, x]));
+  const library = []; const more = [];
+  for (const { weight, popularity, imdb, votes, ...t } of titles) {
+    const hit = t.kind === 'movie' ? mv.get(t.tmdbId) : st.get(t.tmdbId) || sv.get(t.tvdbId);
+    const there = hit && (t.kind === 'movie' ? hit.hasFile : (hit.statistics?.episodeFileCount || 0) > 0);
+    if (there) {
+      if (allowedFor(user, hit.certification) && !library.some((x) => x.kind === t.kind && x.id === hit.id)) library.push({ kind: t.kind, id: hit.id, title: hit.title, year: hit.year || null, role: t.role });
+    } else if (mayRequest && !(user?.maxAge > 0) && t.poster && more.length < 40 && (t.kind === 'movie' ? has.radarr() : has.sonarr())) more.push(t);
+  }
+  return { ...p, library, more };
 }
 
 // ---------------------------------------------------------------- audiobooks
@@ -2380,7 +2680,7 @@ async function handle(req, res) {
   }
 
   // Everything that shows or plays content needs a profile (images do not).
-  const needsUser = /^\/(api\/progress|api\/watchlist|api\/requests|api\/request-options|api\/library|api\/info|stream|webstream|hls|probe|subs|meta|trailer|sab|discover|abs(?!\/(cover|author-image)\/)|rmab(?!\/image$)|prowlarr)(\/|$)/.test(p)
+  const needsUser = /^\/(api\/progress|api\/watchlist|api\/requests|api\/request-options|api\/library|api\/info|stream|webstream|hls|probe|subs|meta|text|person|trailer|sab|discover|abs(?!\/(cover|author-image)\/)|rmab(?!\/image$)|prowlarr)(\/|$)/.test(p)
     || (/^\/(radarr|sonarr)\//.test(p) && !/^\/(radarr|sonarr)\/(MediaCover|api\/v3\/mediacover)\//i.test(p));
   if (needsUser && !user) return send(res, 428, { error: 'Bitte Profil wählen', profileRequired: true });
   const mayRequest = !!(user && (user.owner || user.canRequest));
@@ -2495,21 +2795,22 @@ async function handle(req, res) {
   if ((m = /^\/sab(\/.*)$/.exec(p))) return sabProxy(req, res, m[1] + url.search);
   if (p === '/image') return remoteImage(url.searchParams.get('u') || '', res);
 
-  if (p === '/discover/genres') return send(res, 200, await tmdbGenres());
+  const lang = langOf(req, url);
+  if (p === '/discover/genres') return send(res, 200, await tmdbGenres(lang));
   if (p === '/discover/radarr-empfehlungen') return send(res, 200, has.radarr() ? await radarrRecommendations() : { results: [] });
   if ((m = /^\/discover\/([a-z-]+)$/.exec(p))) {
-    if (S.tmdbKey) return send(res, 200, await discoverList(m[1], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1))));
+    if (S.tmdbKey) return send(res, 200, await discoverList(m[1], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1)), lang));
     // Without a key: the lists that have a free source, the others stay empty.
-    if (FREE_MOVIE_LISTS[m[1]]) return send(res, 200, await freeMovieList(m[1]));
+    if (FREE_MOVIE_LISTS[m[1]]) return send(res, 200, await freeMovieList(m[1], lang));
     if (m[1] === 'tv-airing') return send(res, 200, await freeAiring());
     return send(res, 200, { page: 1, pages: 1, results: [] });
   }
   if ((m = /^\/discover\/tv\/(\d+)\/tvdb$/.exec(p))) return send(res, 200, { tvdbId: await tvdbOf(m[1]) });
   if ((m = /^\/discover\/similar\/(movie|tv)\/(\d+)$/.exec(p))) {
-    if (S.tmdbKey) return send(res, 200, await similarList(m[1], m[2]));
-    return send(res, 200, m[1] === 'movie' ? await freeSimilar(m[2]) : { results: [] });
+    if (S.tmdbKey) return send(res, 200, await similarList(m[1], m[2], lang));
+    return send(res, 200, m[1] === 'movie' ? await freeSimilar(m[2], lang) : { results: [] });
   }
-  if ((m = /^\/discover\/genre\/(movie|tv)\/(\d+)$/.exec(p))) return send(res, 200, await genreList(m[1], m[2], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1))));
+  if ((m = /^\/discover\/genre\/(movie|tv)\/(\d+)$/.exec(p))) return send(res, 200, await genreList(m[1], m[2], Math.min(20, Math.max(1, Number(url.searchParams.get('page')) || 1)), lang));
   if ((m = /^\/trailer\/(movie|series)\/(\d+)$/.exec(p))) {
     const season = m[1] === 'series' ? Math.min(99, Math.max(0, parseInt(url.searchParams.get('season'), 10) || 0)) : 0;
     const who = req.ctx?.user;
@@ -2518,21 +2819,54 @@ async function handle(req, res) {
       const x = await arrJson(m[1] === 'movie' ? 'radarr' : 'sonarr', `/api/v3/${m[1]}/${m[2]}`).catch(() => null);
       if (!x || !allowedFor(who, x.certification)) return send(res, 200, { trailer: null });
     }
-    return send(res, 200, { trailer: await trailerFor(m[1], m[2], season).catch(() => null) });
+    return send(res, 200, { trailer: await trailerFor(m[1], m[2], season, lang).catch(() => null) });
   }
   if (p === '/trailer/search') {
-    // Title page for something not in the library, when TMDB has no answer: search YouTube by title.
-    if (req.ctx?.user?.maxAge > 0) return send(res, 200, { trailer: null });
+    // Titles not in the library yet (Entdecken): ?kind=&q=&year=&tmdb=&yt=<Radarr's trailer id>.
+    // Kids profiles get none: the age rating is not known here.
+    if (user.maxAge > 0) return send(res, 200, { trailer: null });
     const q = String(url.searchParams.get('q') || '').slice(0, 120).trim();
     const year = Number(url.searchParams.get('year')) || 0;
-    return send(res, 200, { trailer: await ytTrailer(url.searchParams.get('kind') === 'movie' ? 'movie' : 'series', q, year).catch(() => null) });
+    const tmdbId = Number(url.searchParams.get('tmdb')) || 0;
+    const movie = url.searchParams.get('kind') === 'movie';
+    const known = String(url.searchParams.get('yt') || '');
+    const t = tmdbId ? await (movie ? movieText(tmdbId, lang) : seriesText(0, tmdbId, lang)).catch(() => null) : null;
+    return send(res, 200, { trailer: await findTrailer({ paths: tmdbId ? [`/${movie ? 'movie' : 'tv'}/${tmdbId}/videos`] : [], titles: [t?.title, q], year, known, lang }).catch(() => null) });
   }
   if ((m = /^\/trailer\/tmdb\/(movie|tv)\/(\d+)$/.exec(p))) {
-    // Titles not in the library yet (Entdecken). Kids profiles get none: their age rating is not known here.
-    if (!S.tmdbKey || req.ctx?.user?.maxAge > 0) return send(res, 200, { trailer: null });
-    const t = await cached(`trailer:tmdb:${m[1]}:${m[2]}`, 86400_000, () => tmdbVideos(`/${m[1]}/${m[2]}/videos`)).catch(() => null);
-    return send(res, 200, { trailer: t });
+    // Apps before 0.10 ask here first and then /trailer/search.
+    if (!S.tmdbKey || user.maxAge > 0) return send(res, 200, { trailer: null });
+    const at = `/${m[1]}/${m[2]}/videos`;
+    return send(res, 200, { trailer: await tmdbVideo(at, lang) || (lang === 'en' ? null : await tmdbVideo(at, 'en')) });
   }
+  // Description in the viewer's language; empty when there is none (the client keeps what it has).
+  if ((m = /^\/text\/(movie|series|episode)\/(\d+)$/.exec(p))) {
+    let out = NO_TEXT;
+    if (m[1] === 'series') {
+      const sr = await arrJson('sonarr', `/api/v3/series/${m[2]}`);
+      if (!allowedFor(user, sr.certification)) throw new HttpError(403, 'Für dieses Profil nicht freigegeben');
+      out = await seriesText(sr.tvdbId, sr.tmdbId, lang).catch(() => NO_TEXT);
+    } else {
+      await checkAllowed(user, m[1], m[2]);
+      if (m[1] === 'movie') out = await movieText((await arrJson('radarr', `/api/v3/movie/${m[2]}`)).tmdbId, lang).catch(() => NO_TEXT);
+      else {
+        const e = await arrJson('sonarr', `/api/v3/episode/${m[2]}`);
+        out = (await seasonTexts(e.seriesId, e.seasonNumber, lang).catch(() => ({})))[e.episodeNumber] || NO_TEXT;
+      }
+    }
+    return send(res, 200, out);
+  }
+  if ((m = /^\/text\/season\/(\d+)\/(\d+)$/.exec(p))) {
+    const sr = await arrJson('sonarr', `/api/v3/series/${m[1]}`);
+    if (!allowedFor(user, sr.certification)) throw new HttpError(403, 'Für dieses Profil nicht freigegeben');
+    return send(res, 200, { episodes: await seasonTexts(m[1], Number(m[2]), lang).catch(() => ({})) });
+  }
+  if ((m = /^\/text\/(tmdb-movie|tmdb-tv|tvdb)\/(\d+)$/.exec(p))) {
+    if (!mayRequest) throw new HttpError(403, 'Für dieses Profil nicht erlaubt');
+    const id = Number(m[2]);
+    return send(res, 200, await (m[1] === 'tmdb-movie' ? movieText(id, lang) : m[1] === 'tmdb-tv' ? seriesText(0, id, lang) : seriesText(id, 0, lang)).catch(() => NO_TEXT));
+  }
+  if ((m = /^\/person\/(tmdb|tvmaze)\/(\d+)$/.exec(p))) return send(res, 200, await personView(m[1], Number(m[2]), lang, user, mayRequest));
   if ((m = /^\/meta\/(movie|series|episode)\/(\d+)$/.exec(p))) {
     const kind = m[1] === 'series' ? 'series' : m[1];
     if (kind === 'series') {

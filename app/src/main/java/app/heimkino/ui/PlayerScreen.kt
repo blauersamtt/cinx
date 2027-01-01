@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.TextButton
@@ -37,6 +39,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -340,12 +345,35 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
 
     BackHandler(onBack = onExit)
 
-    // Remote control: route keys to the PlayerView if it does not hold the focus (Back stays with the app).
+    // Remote control: route keys to the PlayerView unless the bar at the top holds the focus (Back stays with the app).
     var playerView by remember { mutableStateOf<PlayerView?>(null) }
+    val stopFocus = remember { FocusRequester() }
+    var topFocused by remember { mutableStateOf(false) }
+    // The bar fades out with the controls: give the focus back, or the next key would go nowhere.
+    LaunchedEffect(controlsVisible) { if (!controlsVisible) { topFocused = false; playerView?.requestFocus() } }
     DisposableEffect(playerView) {
         val v = playerView
         val handler: (android.view.KeyEvent) -> Boolean = handler@{ e ->
             if (v == null || e.keyCode == android.view.KeyEvent.KEYCODE_BACK) return@handler false
+            if (topFocused) {
+                // Left/right/OK belong to the buttons up there; down goes back to the player's own controls.
+                v.showController() // keeps both bars on screen while someone is choosing
+                if (e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP) return@handler true
+                if (e.keyCode != android.view.KeyEvent.KEYCODE_DPAD_DOWN) return@handler false
+                if (e.action == android.view.KeyEvent.ACTION_DOWN) {
+                    (v.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause) ?: v).requestFocus()
+                }
+                return@handler true
+            }
+            // Up from the topmost control of the player: to "Beenden" (and from there left to the back arrow).
+            if (e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP && v.isControllerFullyVisible) {
+                val from = v.findFocus()
+                val above = if (from == null || from === v) null else android.view.FocusFinder.getInstance().findNextFocus(v, from, View.FOCUS_UP)
+                if (above == null) {
+                    if (e.action == android.view.KeyEvent.ACTION_DOWN) runCatching { stopFocus.requestFocus() }
+                    return@handler true
+                }
+            }
             // Like other TV players: left/right with hidden controls jump 10 s right away.
             val jump = when (e.keyCode) {
                 android.view.KeyEvent.KEYCODE_DPAD_LEFT -> -10_000L
@@ -392,11 +420,12 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .onFocusChanged { topFocused = it.hasFocus }
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onExit) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück", tint = Color.White) }
+                IconButton(onClick = onExit, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Zurück", tint = Color.White) }
                 val title = item?.let { i ->
                     if (i.kind == Kind.Episode) "${i.seriesTitle} · ${i.episodeLabel} ${i.title}" else i.title
                 }.orEmpty()
@@ -433,7 +462,7 @@ fun PlayerScreen(id: String, onExit: () -> Unit, onPlayNext: (String) -> Unit) {
                     )
                 }
                 // Stop: ends the playback (the position is kept) and leaves the player.
-                TextButton(onClick = { player.pause(); onExit() }) {
+                TextButton(onClick = { player.pause(); onExit() }, modifier = Modifier.focusRequester(stopFocus).focusRing(RoundedCornerShape(50))) {
                     Icon(Icons.Rounded.Stop, null, tint = Color.White)
                     Spacer(Modifier.width(6.dp))
                     Text("Beenden", color = Color.White)

@@ -99,6 +99,7 @@ private object Routes {
     const val BOOK_LIST = "books/list?f={f}&t={t}"
     const val NOW_PLAYING = "nowplaying"
     const val REQUEST = "request/{id}"
+    const val PERSON = "person/{id}"
     const val MOVIES = "library/movie"
     const val SERIES = "library/series"
 }
@@ -277,6 +278,15 @@ fun CinxNav() {
                         onBack = { nav.popBackStack() },
                         onPlay = { id -> nav.navigate("player/$id") },
                         onOpen = { id -> nav.navigate("detail/$id") },
+                        onPerson = { id -> nav.navigate("person/$id") },
+                    )
+                }
+                page(Routes.PERSON, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+                    PersonScreen(
+                        id = it.arguments?.getString("id").orEmpty(),
+                        onBack = { nav.popBackStack() },
+                        onOpen = { key -> nav.navigate("detail/$key") },
+                        onRequest = { t -> nav.navigate("request/${RequestTargets.put(t)}") },
                     )
                 }
                 page(Routes.MOVIES) {
